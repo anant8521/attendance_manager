@@ -328,6 +328,25 @@ function startSixthSemester(){
   saveDB(DB, {immediate:true});
   addLog("6th Semester started — older subjects archived, all records kept");
 }
+// Shown until no 5th-semester (or older) subject is still active.
+function sem6Banner(){
+  const list = activeSubjectsList();
+  if(list.length && !list.some(x=>semOf(x) < 6)) return "";
+  return `<div class="note-strip">🎓 <span><b>6th Semester:</b> finished 5th semester? Its records will be kept.
+    <button class="btn btn-gold btn-sm" id="startSem6Btn" style="margin-left:8px;">Start 6th Semester</button></span></div>`;
+}
+function bindSem6Button(){
+  const btn = document.getElementById("startSem6Btn");
+  if(btn) btn.onclick = async ()=>{
+    const ok = await confirmModal({ title:"Start 6th Semester?",
+      message:`5th semester subjects will be archived and 6th semester subjects added. No attendance is deleted. A backup file downloads first. Cloud storage used now: about ${dataSizePct()}% of 1 MB.`,
+      confirmText:"Start" });
+    if(!ok) return;
+    downloadFile(`backup-before-6th-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
+    startSixthSemester();
+    toast("6th Semester started","success"); renderView();
+  };
+}
 // Approximate size of the single cloud document (Firestore's limit is 1 MiB).
 function dataSizePct(){ return Math.round(new Blob([JSON.stringify(DB)]).size / 1048576 * 100); }
 
@@ -1704,6 +1723,7 @@ function renderAttendance(){
   state._rosterEnterAnim = null;
 
   return `
+  ${sem6Banner()}
   ${state.editingRecord ? `
   <div class="note-strip" style="background:var(--gold-bg,rgba(244,168,37,.14));border-color:var(--gold);">
     ✏️ <span><b>Editing saved attendance</b> — ${escapeHtml(state.editingRecord.subjectCode||"")} ${escapeHtml(state.editingRecord.subject||"")} · ${formatDate(state.editingRecord.date)}. Adjust Present/Absent below, then click <b>Finalize & Save to History</b> to update this exact record.
@@ -2046,6 +2066,7 @@ function formatDate(iso){
 }
 
 function bindAttendanceEvents(){
+  bindSem6Button();
   document.getElementById("fDate").onchange = e => { state.today.date = e.target.value; loadOrResetMarksForSession(); renderView(); };
   document.getElementById("todayBtn").onclick = ()=>{ state.today.date = new Date().toISOString().slice(0,10); loadOrResetMarksForSession(); renderView(); };
 
@@ -4145,8 +4166,7 @@ function renderSubjects(){
     <h2>📚 Subjects <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length} of ${allSubjects().length})</span></h2>
     <button class="btn btn-primary btn-sm" id="addSubjectBtn">➕ Add Subject</button>
   </div>
-  ${currentSemester() < 6 ? `<div class="note-strip">🎓 <span>5th semester finished? Its records will be kept. A backup file downloads first.
-    <button class="btn btn-gold btn-sm" id="startSem6Btn" style="margin-left:8px;">Start 6th Semester</button></span></div>` : ""}
+  ${sem6Banner()}
   <div class="panel">
     <div class="panel-toolbar">
       <div class="search-input"><span class="ic">🔍</span><input id="subjectSearch" placeholder="Search code, name, faculty..." value="${escapeHtml(state.subjectSearch)}"></div>
@@ -4197,16 +4217,7 @@ function bindSubjectsEvents(){
   document.getElementById("subjectTypeFilter").onchange = e=>{ state.subjectTypeFilter = e.target.value; renderView(); };
   document.getElementById("subjectStatusFilter").onchange = e=>{ state.subjectStatusFilter = e.target.value; renderView(); };
   document.getElementById("addSubjectBtn").onclick = ()=> openSubjectModal();
-  const sem6 = document.getElementById("startSem6Btn");
-  if(sem6) sem6.onclick = async ()=>{
-    const ok = await confirmModal({ title:"Start 6th Semester?",
-      message:`5th semester subjects will be archived and 6th semester subjects added. No attendance is deleted. Cloud storage used now: about ${dataSizePct()}% of 1 MB.`,
-      confirmText:"Start" });
-    if(!ok) return;
-    downloadFile(`backup-before-6th-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
-    startSixthSemester();
-    toast("6th Semester started","success"); renderView();
-  };
+  bindSem6Button();
   document.querySelectorAll("[data-edit-subject]").forEach(b=> b.onclick = ()=> openSubjectModal(b.dataset.editSubject));
   document.querySelectorAll("[data-change-faculty]").forEach(b=> b.onclick = ()=> openFacultyModal(b.dataset.changeFaculty));
   document.querySelectorAll("[data-toggle-subject-status]").forEach(b=>{
