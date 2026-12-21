@@ -328,24 +328,39 @@ function startSixthSemester(){
   saveDB(DB, {immediate:true});
   addLog("6th Semester started — older subjects archived, all records kept");
 }
-// Shown until no 5th-semester (or older) subject is still active.
-function sem6Banner(){
-  const list = activeSubjectsList();
-  if(list.length && !list.some(x=>semOf(x) < 6)) return "";
-  return `<div class="note-strip">🎓 <span><b>6th Semester:</b> finished 5th semester? Its records will be kept.
-    <button class="btn btn-gold btn-sm" id="startSem6Btn" style="margin-left:8px;">Start 6th Semester</button></span></div>`;
+// The semester whose records are on screen (the 5th Sem / 6th Sem switch).
+function viewSem(){ return state.viewSem || currentSemester(); }
+function inView(r){ return semOfCode(r.subjectCode) === viewSem(); }
+function pickerSubjects(){
+  const sem = viewSem();
+  // A finished semester's subjects are archived but can still be opened here.
+  return allSubjects().filter(x => semOf(x) === sem && (sem < currentSemester() || x.status === "Active"));
 }
-function bindSem6Button(){
-  const btn = document.getElementById("startSem6Btn");
-  if(btn) btn.onclick = async ()=>{
-    const ok = await confirmModal({ title:"Start 6th Semester?",
-      message:`5th semester subjects will be archived and 6th semester subjects added. No attendance is deleted. A backup file downloads first. Cloud storage used now: about ${dataSizePct()}% of 1 MB.`,
-      confirmText:"Start" });
-    if(!ok) return;
-    downloadFile(`backup-before-6th-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
-    startSixthSemester();
-    toast("6th Semester started","success"); renderView();
-  };
+function semSwitchHtml(){
+  const sems = semestersWithData();
+  const started = currentSemester() >= 6;
+  if(!started && !isAdmin()) return "";
+  const all = Array.from(new Set([5, 6, ...sems])).sort((x,y)=>x-y);
+  return `<div style="display:flex;gap:8px;margin-bottom:14px;">${all.map(n=>
+    `<button type="button" class="btn ${n===viewSem()?'btn-gold':''}" data-sem="${n}" aria-pressed="${n===viewSem()}" style="flex:1;justify-content:center;">${ordinalSuffix(n)} Sem</button>`).join("")}</div>`;
+}
+function bindSemSwitch(){
+  document.querySelectorAll("[data-sem]").forEach(btn => btn.onclick = async ()=>{
+    const sem = Number(btn.dataset.sem);
+    if(sem === 6 && currentSemester() < 6){
+      const ok = await confirmModal({ title:"Start 6th Semester?",
+        message:`6th semester subjects will be added. 5th semester records are kept. A backup file downloads first. Cloud storage used now: about ${dataSizePct()}% of 1 MB.`,
+        confirmText:"Start" });
+      if(!ok) return;
+      downloadFile(`backup-before-6th-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
+      startSixthSemester();
+      toast("6th Semester started","success");
+    }
+    state.viewSem = sem;
+    state.editingRecord = null; state.registerSubject = null; state.page = 1;
+    state.histFilter.subjectCode = "";
+    render();
+  });
 }
 // Approximate size of the single cloud document (Firestore's limit is 1 MiB).
 function dataSizePct(){ return Math.round(new Blob([JSON.stringify(DB)]).size / 1048576 * 100); }
@@ -1692,6 +1707,10 @@ function renderView(){
       case "about": el.innerHTML = renderAbout(); break;
       default: el.innerHTML = "";
     }
+    if(["attendance","registers","history","reports","my-attendance"].includes(state.view)){
+      el.insertAdjacentHTML("afterbegin", semSwitchHtml());
+      bindSemSwitch();
+    }
   });
 }
 function accessDenied(){
@@ -1708,8 +1727,8 @@ function renderAttendance(){
   const pageItems = list.slice(start, start+state.pageSize);
   const totalPages = Math.max(1, Math.ceil(list.length/state.pageSize));
   let subj = findSubject(state.today.subjectCode);
-  if(!state.editingRecord && (!subj || subj.status !== "Active") && activeSubjectsList().length){
-    subj = activeSubjectsList()[0];
+  if(!state.editingRecord && pickerSubjects().length && !pickerSubjects().includes(subj)){
+    subj = pickerSubjects()[0];
     state.today.subjectCode = subj.code;
     state.today.faculty = subj.faculty || "";
     state.today.facultyManual = false;
@@ -1723,7 +1742,6 @@ function renderAttendance(){
   state._rosterEnterAnim = null;
 
   return `
-  ${sem6Banner()}
   ${state.editingRecord ? `
   <div class="note-strip" style="background:var(--gold-bg,rgba(244,168,37,.14));border-color:var(--gold);">
     ✏️ <span><b>Editing saved attendance</b> — ${escapeHtml(state.editingRecord.subjectCode||"")} ${escapeHtml(state.editingRecord.subject||"")} · ${formatDate(state.editingRecord.date)}. Adjust Present/Absent below, then click <b>Finalize & Save to History</b> to update this exact record.
@@ -1825,7 +1843,7 @@ function openSubjectPickerModal(){
         <input id="subjectPickerSearch" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search subject code or name...">
       </div>
       <div class="subject-picker-list" id="subjectPickerList" role="listbox">
-        ${activeSubjectsList().map(s=>`
+        ${pickerSubjects().map(s=>`
           <button type="button" class="subject-picker-row ${s.code===state.today.subjectCode?'selected':''}"
             role="option" aria-selected="${s.code===state.today.subjectCode}" data-subject="${s.code}"
             data-search="${escapeHtml((s.code+' '+s.name).toLowerCase())}">
@@ -2066,7 +2084,6 @@ function formatDate(iso){
 }
 
 function bindAttendanceEvents(){
-  bindSem6Button();
   document.getElementById("fDate").onchange = e => { state.today.date = e.target.value; loadOrResetMarksForSession(); renderView(); };
   document.getElementById("todayBtn").onclick = ()=>{ state.today.date = new Date().toISOString().slice(0,10); loadOrResetMarksForSession(); renderView(); };
 
@@ -2996,7 +3013,7 @@ function attendanceStatusInfo(pctNum){
 }
 function overallPctFor(studentId){
   if(!studentId) return "—";
-  const p = studentPctInSessions(studentId, sessionsOfSemester(currentSemester()));
+  const p = studentPctInSessions(studentId, sessionsOfSemester(viewSem()));
   return p.pct;
 }
 
@@ -3004,10 +3021,10 @@ function renderRegisters(){
   return state.registerSubject ? renderRegisterDetail(state.registerSubject) : renderRegisterList();
 }
 function renderRegisterList(){
-  const subs = subjectsWithHistory();
+  const subs = subjectsWithHistory().filter(x=>semOf(x)===viewSem());
   return `
   <div class="section-title"><h2>📗 Attendance Registers <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${subs.length} subject${subs.length===1?"":"s"})</span></h2></div>
-  ${(subs.length ? semestersWithData() : [currentSemester()]).map(sem=>{
+  ${[viewSem()].map(sem=>{
     const group = subs.filter(x=>semOf(x)===sem);
     if(subs.length && !group.length) return "";
     return `<h3 style="margin:18px 0 8px;">${ordinalSuffix(sem)} Semester</h3>
@@ -3288,7 +3305,7 @@ function exportRegisterXlsxHandler(code){
   if(ok) toast("Register Excel exported","success");
 }
 
-function openStudentProfileModal(studentId, sem = currentSemester()){
+function openStudentProfileModal(studentId, sem = viewSem()){
   const s = studentById(studentId);
   if(!s) return;
   const perSubject = subjectsWithHistory().filter(x=>semOf(x)===sem).map(sub=>{
@@ -3341,7 +3358,7 @@ function renderHistory(){
   const monthPrefix = todayIso.slice(0,7);
   const isListTab = ["all","today","weekly","monthly","updates"].includes(tab);
 
-  let list = DB.sessions.filter(r=>!r.deleted);
+  let list = DB.sessions.filter(r=>!r.deleted && inView(r));
   if(tab === "today") list = list.filter(r=>r.date===todayIso);
   else if(tab === "weekly") list = list.filter(r=>r.date>=weekAgo);
   else if(tab === "monthly") list = list.filter(r=>r.date.startsWith(monthPrefix));
@@ -3365,7 +3382,7 @@ function renderHistory(){
       return terms.every(t => blob.includes(t));
     });
   }
-  const deletedCount = DB.sessions.filter(r=>r.deleted).length;
+  const deletedCount = DB.sessions.filter(r=>r.deleted && inView(r)).length;
 
   const TABS = [
     {id:"all", label:"🗂️ All"},
@@ -3428,8 +3445,8 @@ function histHasAdvancedFilters(f){
 // still making every record findable.
 function renderHistFilterBar(){
   const f = state.histFilter;
-  const subs = allSubjects();
-  const years = Array.from(new Set(DB.sessions.filter(r=>!r.deleted).map(r=>r.date.slice(0,4)))).sort((a,b)=>b-a);
+  const subs = allSubjects().filter(x=>semOf(x)===viewSem());
+  const years = Array.from(new Set(DB.sessions.filter(r=>!r.deleted && inView(r)).map(r=>r.date.slice(0,4)))).sort((a,b)=>b-a);
   const open = state.histAdvancedOpen;
   const advActive = histHasAdvancedFilters(f);
   return `
@@ -3497,7 +3514,7 @@ function renderUpdatesTab(list){
   </div>`;
 }
 function renderDeletedHistoryTab(){
-  const deleted = DB.sessions.filter(r=>r.deleted);
+  const deleted = DB.sessions.filter(r=>r.deleted && inView(r));
   return `<div class="simple-grid">
     ${deleted.map(r=>`
       <div class="card hist-card">
@@ -3513,7 +3530,7 @@ function renderDeletedHistoryTab(){
   </div>`;
 }
 function renderHistoryReportsTab(){
-  const sessions = DB.sessions.filter(r=>!r.deleted);
+  const sessions = DB.sessions.filter(r=>!r.deleted && inView(r));
   return `<div class="card" style="padding:20px;max-width:520px;">
     ${sessions.length ? `
     <div class="report-row">Sessions recorded: <b>${sessions.length}</b></div>
@@ -3528,7 +3545,7 @@ function bindHistoryEvents(){
   const histSearch = document.getElementById("histSearch");
   if(histSearch) histSearch.oninput = e=>{ state.historySearch = e.target.value; renderView(); };
   document.getElementById("exportHistXlsx").onclick = ()=>{
-    const ok = exportHistoryXlsx(DB.sessions.filter(r=>!r.deleted));
+    const ok = exportHistoryXlsx(DB.sessions.filter(r=>!r.deleted && inView(r)));
     if(ok) toast("History Excel exported","success");
   };
   document.querySelectorAll("[data-htab]").forEach(b=>{
@@ -3625,7 +3642,7 @@ function alertText(txt){
 --------------------------------------------------------- */
 function renderReportsPage(){
   const stats = computeStats();
-  const activeSessions = DB.sessions.filter(r=>!r.deleted);
+  const activeSessions = DB.sessions.filter(r=>!r.deleted && inView(r));
   return `
   <div class="reports-grid">
     ${renderReportPanel(stats)}
@@ -3648,7 +3665,7 @@ function bindReportsPageEvents(){
   bindReportPanelEvents();
   const allXlsxBtn = document.getElementById("exportAllExcelBtn");
   if(allXlsxBtn) allXlsxBtn.onclick = ()=>{
-    const ok = exportHistoryXlsx(DB.sessions.filter(r=>!r.deleted));
+    const ok = exportHistoryXlsx(DB.sessions.filter(r=>!r.deleted && inView(r)));
     if(ok) toast("Excel exported","success");
   };
 }
@@ -3811,7 +3828,7 @@ function bindProfileEvents(){
 function myAttendanceData(){
   const myRec = myStudentRecord();
   if(!myRec) return null;
-  const sem = state.viewSem || currentSemester();
+  const sem = viewSem();
   const allSessions = sessionsOfSemester(sem).filter(s=>myRec.id in (s.marks||{})).sort((a,b)=>a.date.localeCompare(b.date));
   const overall = studentPctInSessions(myRec.id, allSessions);
   const perSubject = subjectsWithHistory().filter(s=>semOf(s)===sem).map(sub=>{
@@ -3834,7 +3851,6 @@ function renderMyAttendance(){
   // responsively (see .subj-cards-grid in mobile-student.css); the
   // markup itself is identical on desktop and mobile.
   return `
-  ${semesterSelectHtml("mySemSelect", state.viewSem || currentSemester())}
   ${renderMobileAttendanceHero(overall)}
   ${renderMobileAttentionStatus(perSubject)}
 
@@ -4060,8 +4076,6 @@ function renderExportWidget(scope){
 }
 
 function bindMyAttendanceEvents(){
-  const semSel = document.getElementById("mySemSelect");
-  if(semSel) semSel.onchange = e=>{ state.viewSem = Number(e.target.value); renderView(); };
   // Generic binding: works for however many .export-wrap widgets are on
   // screen at once (desktop table header + mobile subject header).
   document.querySelectorAll(".export-wrap").forEach(wrap=>{
@@ -4166,7 +4180,6 @@ function renderSubjects(){
     <h2>📚 Subjects <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length} of ${allSubjects().length})</span></h2>
     <button class="btn btn-primary btn-sm" id="addSubjectBtn">➕ Add Subject</button>
   </div>
-  ${sem6Banner()}
   <div class="panel">
     <div class="panel-toolbar">
       <div class="search-input"><span class="ic">🔍</span><input id="subjectSearch" placeholder="Search code, name, faculty..." value="${escapeHtml(state.subjectSearch)}"></div>
@@ -4217,7 +4230,6 @@ function bindSubjectsEvents(){
   document.getElementById("subjectTypeFilter").onchange = e=>{ state.subjectTypeFilter = e.target.value; renderView(); };
   document.getElementById("subjectStatusFilter").onchange = e=>{ state.subjectStatusFilter = e.target.value; renderView(); };
   document.getElementById("addSubjectBtn").onclick = ()=> openSubjectModal();
-  bindSem6Button();
   document.querySelectorAll("[data-edit-subject]").forEach(b=> b.onclick = ()=> openSubjectModal(b.dataset.editSubject));
   document.querySelectorAll("[data-change-faculty]").forEach(b=> b.onclick = ()=> openFacultyModal(b.dataset.changeFaculty));
   document.querySelectorAll("[data-toggle-subject-status]").forEach(b=>{
