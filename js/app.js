@@ -5,9 +5,64 @@
    Cloud sync hook points are marked with  // [FIREBASE HOOK]
    ============================================================ */
 
-const STORAGE_KEY = "esh_attendance_db_v1";
-const SESSION_KEY = "esh_attendance_session_v1";
 const APP_VERSION = "1.0.0";
+
+/* ---------------------------------------------------------
+   SESSIONS (batches, e.g. "2024-27") — every session has its own database
+   (students, subjects, attendance, accounts) in its own localStorage key and
+   its own Firebase document, so sessions never mix and each one gets its
+   own 1 MB of cloud space. The original data is session id "main".
+   Finished sessions are marked "archived": same app, kept apart.
+--------------------------------------------------------- */
+const BATCH_REG_KEY = "esh_batches_v1";
+const ACTIVE_BATCH_KEY = "esh_active_batch";
+function loadBatchRegistry(){
+  let reg = null;
+  try{ reg = JSON.parse(localStorage.getItem(BATCH_REG_KEY)); }catch(e){}
+  if(!reg || !Array.isArray(reg.list)) reg = { list: [] };
+  if(!reg.list.some(b=>b.id==="main")) reg.list.unshift({ id:"main", name:"2024-27", status:"active", updatedAt:0 });
+  return reg;
+}
+let BATCHES = loadBatchRegistry();
+function batchById(id){ return BATCHES.list.find(b=>b.id===id) || null; }
+const ACTIVE_BATCH = (()=>{
+  const id = localStorage.getItem(ACTIVE_BATCH_KEY) || "main";
+  return batchById(id) ? id : "main";
+})();
+// Written back so firebase/firestore-sync.js (loaded after this file) always
+// opens the same session's cloud document as this file does.
+localStorage.setItem(ACTIVE_BATCH_KEY, ACTIVE_BATCH);
+function batchStorageKey(id){ return id === "main" ? "esh_attendance_db_v1" : "esh_attendance_db_v1__" + id; }
+const STORAGE_KEY = batchStorageKey(ACTIVE_BATCH);
+const SESSION_KEY = ACTIVE_BATCH === "main" ? "esh_attendance_session_v1" : "esh_attendance_session_v1__" + ACTIVE_BATCH;
+function activeBatchInfo(){ return batchById(ACTIVE_BATCH); }
+function isArchivedBatch(){ return activeBatchInfo().status === "archived"; }
+function saveBatches(){ localStorage.setItem(BATCH_REG_KEY, JSON.stringify(BATCHES)); }
+function pushBatches(){ if(window.FirestoreSync && window.FirestoreSync.enabled) window.FirestoreSync.pushRegistry(BATCHES.list); }
+function mergeBatchLists(a, b){
+  const map = new Map();
+  (a||[]).concat(b||[]).forEach(x=>{
+    const have = map.get(x.id);
+    if(!have || (x.updatedAt||0) > (have.updatedAt||0)) map.set(x.id, x);
+  });
+  return Array.from(map.values());
+}
+// Learns about sessions created on other devices (and shares ours). True if the local list changed.
+async function syncBatches(){
+  if(!(window.FirestoreSync && window.FirestoreSync.enabled)) return false;
+  try{
+    const remote = await Promise.race([window.FirestoreSync.pullRegistry(), new Promise(r=>setTimeout(()=>r(null),4000))]);
+    const merged = mergeBatchLists(BATCHES.list, remote);
+    const changed = JSON.stringify(merged) !== JSON.stringify(BATCHES.list);
+    BATCHES.list = merged; saveBatches();
+    if(!remote || JSON.stringify(merged) !== JSON.stringify(remote)) pushBatches();
+    return changed;
+  }catch(e){ return false; }
+}
+function switchBatch(id){
+  localStorage.setItem(ACTIVE_BATCH_KEY, id);
+  location.reload();
+}
 
 /* ---------------------------------------------------------
    STORAGE
@@ -290,11 +345,14 @@ const SEM6_SUBJECTS = [
   ["T2400408",  "Employability Skills Development", "Theory"],
   ["T2400110",  "Community/Society Development", "Theory"]
 ];
-function semOf(sub){ return Number(sub && sub.semester) || 5; }
+// The semester a session was started in (the original session started in 5th).
+function firstSem(){ return Number(DB.settings.firstSemester) || 5; }
+function semSplit(){ return currentSemester() > firstSem(); }
+function semOf(sub){ return Number(sub && sub.semester) || firstSem(); }
 function semOfCode(code){ return semOf(findSubject(code)); }
 function currentSemester(){
   const list = activeSubjectsList();
-  return list.length ? Math.max(...list.map(semOf)) : 5;
+  return list.length ? Math.max(...list.map(semOf)) : (Number(DB.settings.baseSemester) || firstSem());
 }
 function semestersWithData(){
   const set = new Set(subjectsWithHistory().map(semOf));
@@ -308,17 +366,19 @@ function semesterSelectHtml(id, selected){
   return `<div class="field" style="max-width:220px;"><label>Semester</label><select class="field-input" id="${id}">${
     sems.map(n=>`<option value="${n}" ${n===selected?'selected':''}>${ordinalSuffix(n)} Semester${n===currentSemester()?" (current)":""}</option>`).join("")}</select></div>`;
 }
-function startSixthSemester(){
+function startNextSemester(n){
   const now = Date.now();
   allSubjects().forEach(s=>{
-    if(semOf(s) < 6 && s.status === "Active"){ s.status = "Archived"; s.updatedAt = now; }
+    if(semOf(s) < n && s.status === "Active"){ s.status = "Archived"; s.updatedAt = now; }
   });
-  SEM6_SUBJECTS.forEach(([code,name,type])=>{
+  // The ready-made 6th semester list is for the original session only.
+  if(n === 6 && ACTIVE_BATCH === "main") SEM6_SUBJECTS.forEach(([code,name,type])=>{
     if(findSubject(code)) return;
     // Fixed id: two devices doing this can't create duplicate subjects.
     DB.subjects.push({ id:"sub6_"+code, code, name, semester:6, facultyId:null, faculty:"", type, status:"Active", updatedAt:now });
   });
-  const first = (activeSubjectsList().find(s=>semOf(s)===6)||{}).code || "";
+  DB.settings.baseSemester = n;
+  const first = (activeSubjectsList().find(s=>semOf(s)===n)||{}).code || "";
   DB.settings.defaultSubjectCode = first;
   DB.settings.lastSubjectCode = first;
   state.today.subjectCode = first;
@@ -326,7 +386,7 @@ function startSixthSemester(){
   state.today.facultyManual = false;
   state.editingRecord = null;
   saveDB(DB, {immediate:true});
-  addLog("6th Semester started — older subjects archived, all records kept");
+  addLog(`${ordinalSuffix(n)} Semester started — older subjects archived, all records kept`);
 }
 // The semester whose records are on screen (the 5th Sem / 6th Sem switch).
 function viewSem(){ return state.viewSem || currentSemester(); }
@@ -337,28 +397,30 @@ function pickerSubjects(){
   return allSubjects().filter(x => semOf(x) === sem && (sem < currentSemester() || x.status === "Active"));
 }
 function semSwitchHtml(){
-  const sems = semestersWithData();
-  const started = currentSemester() >= 6;
-  if(!started && !isAdmin()) return "";
-  const all = Array.from(new Set([5, 6, ...sems])).sort((x,y)=>x-y);
+  const cur = currentSemester();
+  const sems = new Set(semestersWithData()); sems.add(cur);
+  if(isAdmin() && cur < 6) sems.add(cur + 1);   // Admin can start the next semester
+  const all = Array.from(sems).sort((x,y)=>x-y);
+  if(all.length < 2) return "";
   return `<div style="display:flex;gap:8px;margin-bottom:14px;">${all.map(n=>
     `<button type="button" class="btn ${n===viewSem()?'btn-gold':''}" data-sem="${n}" aria-pressed="${n===viewSem()}" style="flex:1;justify-content:center;">${ordinalSuffix(n)} Sem</button>`).join("")}</div>`;
 }
 function bindSemSwitch(){
   document.querySelectorAll("[data-sem]").forEach(btn => btn.onclick = async ()=>{
     const sem = Number(btn.dataset.sem);
-    if(sem === 6 && currentSemester() < 6){
-      const ok = await confirmModal({ title:"Start 6th Semester?",
-        message:`6th semester subjects will be added. 5th semester records are kept. A backup file downloads first. Cloud storage used now: about ${dataSizePct()}% of 1 MB.`,
+    if(sem > currentSemester()){
+      const ok = await confirmModal({ title:`Start ${ordinalSuffix(sem)} Semester?`,
+        message:`Earlier semester subjects will be archived. All their records are kept. A backup file downloads first. Cloud storage used by this session: about ${dataSizePct()}% of 1 MB.`,
         confirmText:"Start" });
       if(!ok) return;
-      downloadFile(`backup-before-6th-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
-      startSixthSemester();
-      toast("6th Semester started","success");
+      downloadFile(`backup-before-${sem}-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
+      startNextSemester(sem);
+      toast(`${ordinalSuffix(sem)} Semester started`,"success");
     }
     state.viewSem = sem;
     state.editingRecord = null; state.registerSubject = null; state.page = 1;
     state.histFilter.subjectCode = "";
+    loadOrResetMarksForSession();
     render();
   });
 }
@@ -609,6 +671,7 @@ function doLogout(){
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(SESSION_KEY);
   currentUser = null;
+  state.viewSem = null;
   render();
 }
 function isAdmin(){ return currentUser && currentUser.role === "admin"; }
@@ -680,7 +743,13 @@ function setSubject(code){
   return "carried";
 }
 
-function activeStudents(){ return DB.students.filter(s => !s.deleted); }
+// Each semester has its own roster: fromSem = first semester the student is
+// in, removedSems = semesters they were removed from.
+function inSemRoster(s, sem){ return !s.deleted && sem >= (s.fromSem||firstSem()) && !(s.removedSems||[]).includes(sem); }
+function activeStudents(){ return DB.students.filter(s => inSemRoster(s, viewSem())); }
+function removedStudents(){
+  return DB.students.filter(s => s.deleted || (s.removedSems||[]).includes(viewSem()));
+}
 
 function ensureMarksSeeded(){
   // Default everyone Absent unless already marked — the CR marks who
@@ -696,8 +765,9 @@ function ensureMarksSeeded(){
 // edit (toggle, mark all, quick-add, reset) immediately updates
 // DB.liveAttendance[date] via saveLiveMarks(), and switching subjects never
 // touches state.today.marks at all — it stays exactly as it was.
+function liveKey(){ return viewSem() > firstSem() ? `${state.today.date}|${viewSem()}` : state.today.date; }
 function saveLiveMarks(){
-  DB.liveAttendance[state.today.date] = {
+  DB.liveAttendance[liveKey()] = {
     marks: {...state.today.marks},
     updatedAt: new Date().toISOString()
   };
@@ -707,7 +777,7 @@ function saveLiveMarks(){
 // Called on boot and whenever the DATE changes — never when the subject
 // changes, since subject has no bearing on which marks are shown.
 function loadOrResetMarksForSession(){
-  const live = DB.liveAttendance[state.today.date];
+  const live = DB.liveAttendance[liveKey()];
   if(live){
     state.today.marks = {...live.marks};
     ensureMarksSeeded(); // covers any student added after this was last saved
@@ -867,6 +937,7 @@ function renderLogin(){
         </div>
         <h2>Attendance Management System</h2>
         <p class="sub">Sign to Continue</p>
+        ${sessionPickerHtml()}
 
         <div class="role-toggle login-portal-toggle">
           <button data-portal="student" class="${portal==='student'?'active':''}">🎓 Student Login</button>
@@ -984,8 +1055,22 @@ function wirePasswordToggle(inputId, btnId){
   };
 }
 
+function sessionPickerHtml(){
+  const cur = BATCHES.list.filter(b=>b.status!=="archived"), old = BATCHES.list.filter(b=>b.status==="archived");
+  const opt = b => `<option value="${escapeHtml(b.id)}" ${b.id===ACTIVE_BATCH?"selected":""}>${escapeHtml(b.name)}</option>`;
+  return `<div class="field" style="margin-bottom:10px;">
+    <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">🎓 Session</label>
+    <select class="field-input" id="batchSelect">
+      ${cur.length ? `<optgroup label="Current">${cur.map(opt).join("")}</optgroup>` : ""}
+      ${old.length ? `<optgroup label="📁 Archive">${old.map(opt).join("")}</optgroup>` : ""}
+    </select>
+    ${isArchivedBatch() ? `<p class="sub" style="text-align:left;margin:6px 0 0;">📁 You are opening an archived session.</p>` : ""}
+  </div>`;
+}
 function bindLoginEvents(){
   const portal = state.loginPortal === "student" ? "student" : "admin";
+  const batchSel = document.getElementById("batchSelect");
+  if(batchSel) batchSel.onchange = e=>{ switchBatch(e.target.value); };
   const doSubmit = async ()=>{
     const username = document.getElementById("loginName").value;
     const password = document.getElementById("loginPass").value;
@@ -1575,6 +1660,7 @@ function renderShell(){
         </div>
         <div class="topbar-right">
           <div class="topbar-status-pills">
+            <span class="role-badge">🎓 ${escapeHtml(activeBatchInfo().name)}${isArchivedBatch()?" · 📁 Archive":""}</span>
             <span class="role-badge">📅 ${new Date().toLocaleDateString([], {day:'2-digit',month:'short',year:'numeric'})}</span>
             <span class="role-badge" id="liveClock">🕒 ${currentTimeStr()}</span>
             ${(window.FirestoreSync && window.FirestoreSync.enabled) ? `<span class="role-badge sync-badge" id="cloudSyncBadge" style="display:none;"></span>` : ""}
@@ -1707,7 +1793,10 @@ function renderView(){
       case "about": el.innerHTML = renderAbout(); break;
       default: el.innerHTML = "";
     }
-    if(["attendance","registers","history","reports","my-attendance"].includes(state.view)){
+    if(isArchivedBatch() && ["attendance","students","subjects","registers","history","reports","my-attendance"].includes(state.view)){
+      el.insertAdjacentHTML("afterbegin", `<div class="note-strip">📁 <span><b>Archived session ${escapeHtml(activeBatchInfo().name)}</b> — kept separate from your current sessions.</span></div>`);
+    }
+    if(["attendance","students","subjects","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", semSwitchHtml());
       bindSemSwitch();
     }
@@ -2718,7 +2807,7 @@ function renderStudents(){
   const q = state.studentsSearch.trim().toLowerCase();
   if(q) list = list.filter(s=>s.name.toLowerCase().includes(q)||s.rollNo.toLowerCase().includes(q));
   list = [...list].sort((a,b)=> state.studentsSort==="name" ? a.name.localeCompare(b.name) : a.sNo-b.sNo);
-  const deletedCount = DB.students.filter(s=>s.deleted).length;
+  const deletedCount = removedStudents().length;
 
   return `
   <div class="section-title">
@@ -2771,8 +2860,11 @@ function bindStudentsEvents(){
   document.querySelectorAll("[data-profile]").forEach(b=> b.onclick = ()=> openStudentProfileModal(b.dataset.profile));
   document.querySelectorAll("[data-del]").forEach(b=> b.onclick = async ()=>{
     const s = DB.students.find(x=>x.id===b.dataset.del);
-    const ok = await confirmModal({title:"Delete student?", message:`${s.name} (${s.rollNo}) will be moved to Deleted. You can restore anytime.`, confirmText:"Delete", danger:true});
-    if(ok){ s.deleted = true; s.updatedAt = Date.now(); saveDB(DB); addLog(`Student deleted: ${s.name} (${s.rollNo})`); toast("Student deleted — can be restored","success"); renderView(); }
+    const ok = await confirmModal({title:"Delete student?", message:`${s.name} (${s.rollNo}) will be removed${semSplit()?` from ${ordinalSuffix(viewSem())} Sem only`:""}. You can restore anytime.`, confirmText:"Delete", danger:true});
+    if(ok){
+      if(semSplit()) s.removedSems = Array.from(new Set([...(s.removedSems||[]), viewSem()]));
+      else s.deleted = true;
+      s.updatedAt = Date.now(); saveDB(DB); addLog(`Student deleted: ${s.name} (${s.rollNo})`); toast("Student deleted — can be restored","success"); renderView(); }
   });
 }
 
@@ -2780,6 +2872,10 @@ function addStudent({name, rollNo, regNo="", boardRoll=""}){
   const nextSNo = Math.max(0, ...DB.students.map(s=>s.sNo)) + 1;
   const id = "s" + Date.now();
   const record = { id, sNo: nextSNo, name, rollNo, regNo, boardRoll, deleted:false, updatedAt: Date.now() };
+  if(semSplit()){
+    if(viewSem() === currentSemester()) record.fromSem = viewSem();
+    else record.removedSems = Array.from({length: currentSemester() - viewSem()}, (_,i)=> viewSem() + 1 + i);
+  }
   DB.students.push(record);
   saveDB(DB);
   addLog(`Student added: ${name} (${rollNo})`);
@@ -2825,7 +2921,7 @@ function openStudentModal(editId){
     const dupeBoard = DB.students.find(s=>!s.deleted && (s.boardRoll||"").toLowerCase()===boardRoll.toLowerCase() && s.id!==editId);
     if(dupeBoard){ showErr("A student with this Board Roll No. already exists."); return; }
     if(editing){
-      editing.name=name; editing.rollNo=rollNo; editing.regNo=regNo; editing.boardRoll=boardRoll;
+      editing.updatedAt=Date.now(); editing.name=name; editing.rollNo=rollNo; editing.regNo=regNo; editing.boardRoll=boardRoll;
       addLog(`Student edited: ${name} (${rollNo})`);
       toast("Student updated","success");
     }else{
@@ -2839,7 +2935,7 @@ function openStudentModal(editId){
 }
 
 function openDeletedModal(){
-  const deleted = DB.students.filter(s=>s.deleted);
+  const deleted = removedStudents();
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
@@ -2852,7 +2948,7 @@ function openDeletedModal(){
             <span>${escapeHtml(s.name)} <span class="roll-mono" style="color:var(--text-faint);">(${escapeHtml(s.rollNo)})</span></span>
             <div style="display:flex;gap:6px;flex-shrink:0;">
               <button class="btn btn-sm btn-outline-success" data-restore="${s.id}">♻️ Restore</button>
-              <button class="btn btn-sm btn-outline-danger" data-perm-del="${s.id}">🗑️ Delete Permanently</button>
+              ${!semSplit() ? `<button class="btn btn-sm btn-outline-danger" data-perm-del="${s.id}">🗑️ Delete Permanently</button>` : ""}
             </div>
           </div>`).join("") || `<div class="empty-state"><div class="emoji">🎉</div>Nothing deleted.</div>`}
       </div>
@@ -2864,7 +2960,7 @@ function openDeletedModal(){
   backdrop.querySelectorAll("[data-restore]").forEach(b=>{
     b.onclick = ()=>{
       const s = DB.students.find(x=>x.id===b.dataset.restore);
-      s.deleted = false; s.updatedAt = Date.now(); saveDB(DB); addLog(`Student restored: ${s.name}`); toast("Student restored","success");
+      s.deleted = false; s.removedSems = (s.removedSems||[]).filter(n=>n!==viewSem()); s.updatedAt = Date.now(); saveDB(DB); addLog(`Student restored: ${s.name}`); toast("Student restored","success");
       backdrop.remove(); renderView();
     };
   });
@@ -3733,11 +3829,108 @@ function renderSettings(){
       </div>
       <button class="btn btn-sm" id="howToCloud">📖 How to connect Firebase</button>`}
     </div>
+    ${renderSessionsCard()}
     <div class="card settings-card">
       <h4>⚠️ Danger Zone</h4>
       <button class="btn btn-danger btn-block" id="resetAppBtn">🗑️ Reset Application (erase all local data)</button>
     </div>
   </div>`;
+}
+function renderSessionsCard(){
+  const btn = (attr, id, label) => `<button class="btn btn-sm" ${attr}="${escapeHtml(id)}">${label}</button>`;
+  return `
+    <div class="card settings-card" style="grid-column:1/-1;">
+      <h4>🎓 Sessions</h4>
+      <p class="sub" style="text-align:left;margin:0 0 10px;">Every session (e.g. 2024-27) keeps its own students, subjects and attendance. When a batch finishes, move it to the Archive: it stays exactly the same, just apart from current sessions. Choose the session on the login screen.</p>
+      ${BATCHES.list.map(b=>`
+      <div class="settings-row"><span class="lbl">${escapeHtml(b.name)} ${b.id===ACTIVE_BATCH?'<span class="pill present" style="padding:2px 8px;">open now</span>':''}<small>${b.status==="archived"?"📁 Archived":"Current"}</small></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          ${b.id!==ACTIVE_BATCH ? btn("data-batch-open", b.id, "Open") : ""}
+          ${btn("data-batch-rename", b.id, "✏️ Rename")}
+          ${btn("data-batch-archive", b.id, b.status==="archived" ? "♻️ Move to Current" : "📁 Move to Archive")}
+        </div>
+      </div>`).join("")}
+      <button class="btn btn-primary btn-sm" id="newBatchBtn" style="margin-top:10px;">➕ New Session</button>
+    </div>`;
+}
+function textModal({title, label, value="", confirmText="Save", extraHtml=""}){
+  return new Promise(resolve=>{
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = `<div class="modal"><h3>${escapeHtml(title)}</h3>
+      <div class="field"><label>${escapeHtml(label)}</label><input class="field-input" id="tmValue" value="${escapeHtml(value)}" autocomplete="off"></div>
+      ${extraHtml}
+      <div class="actions"><button class="btn" id="tmCancel">Cancel</button><button class="btn btn-primary" id="tmOk">${escapeHtml(confirmText)}</button></div></div>`;
+    document.body.appendChild(backdrop);
+    const done = v => { backdrop.remove(); resolve(v); };
+    backdrop.querySelector("#tmCancel").onclick = ()=> done(null);
+    backdrop.querySelector("#tmOk").onclick = ()=>{
+      const v = backdrop.querySelector("#tmValue").value.trim();
+      if(!v){ backdrop.querySelector("#tmValue").classList.add("field-error"); return; }
+      done({ value:v, sem: Number((backdrop.querySelector("#tmSem")||{}).value)||5, copyStaff: !!(backdrop.querySelector("#tmStaff")||{}).checked });
+    };
+    backdrop.addEventListener("click", e=>{ if(e.target===backdrop) done(null); });
+  });
+}
+function bindSessionsCard(){
+  document.querySelectorAll("[data-batch-open]").forEach(b=> b.onclick = ()=>{
+    // Logs out of this session first; the next screen is that session's login.
+    doLogout(); switchBatch(b.dataset.batchOpen);
+  });
+  document.querySelectorAll("[data-batch-rename]").forEach(b=> b.onclick = async ()=>{
+    const info = batchById(b.dataset.batchRename);
+    const r = await textModal({ title:"Rename session", label:"Session name (e.g. 2024-27)", value:info.name });
+    if(!r) return;
+    info.name = r.value; info.updatedAt = Date.now(); saveBatches(); pushBatches(); renderView();
+  });
+  document.querySelectorAll("[data-batch-archive]").forEach(b=> b.onclick = async ()=>{
+    const info = batchById(b.dataset.batchArchive);
+    const toArchive = info.status !== "archived";
+    const ok = await confirmModal({ title: toArchive ? "Move to Archive?" : "Move back to Current?",
+      message: toArchive ? `${info.name} will move to the Archive. All its data is kept, exactly as it is.` : `${info.name} will be listed under Current sessions again.`,
+      confirmText: toArchive ? "Move to Archive" : "Move to Current" });
+    if(!ok) return;
+    info.status = toArchive ? "archived" : "active"; info.updatedAt = Date.now();
+    saveBatches(); pushBatches();
+    if(toArchive && info.id === ACTIVE_BATCH){
+      // Leave the archived session; open a current one (if any) at the login screen.
+      const next = BATCHES.list.find(x=>x.status!=="archived");
+      doLogout(); switchBatch(next ? next.id : info.id);
+      return;
+    }
+    toast(toArchive ? "Moved to Archive" : "Moved to Current","success"); render();
+  });
+  const nb = document.getElementById("newBatchBtn");
+  if(nb) nb.onclick = async ()=>{
+    const r = await textModal({ title:"➕ New Session", label:"Session name (e.g. 2025-28)", confirmText:"Create",
+      extraHtml:`<div class="field"><label>Which semester is this batch in now?</label><select class="field-input" id="tmSem">${[1,2,3,4,5,6].map(n=>`<option value="${n}">${ordinalSuffix(n)} Semester</option>`).join("")}</select></div>
+        <label class="remember-row"><input type="checkbox" id="tmStaff" checked/> Copy Admin/Teacher accounts from this session</label>` });
+    if(!r) return;
+    createBatch(r.value, r.sem, r.copyStaff);
+    toast("Session created — pick it on the login screen","success"); render();
+  };
+}
+// A brand-new empty session: no students, subjects or attendance. Staff
+// logins can be copied so the same teachers can sign in to it.
+function createBatch(name, sem, copyStaff){
+  const id = "b" + Date.now().toString(36);
+  const staff = copyStaff ? DB.users.filter(u=>u.role==="admin" && u.status==="active").map(u=>JSON.parse(JSON.stringify(u))) : [];
+  const fresh = migrateDB({
+    students: [], className: DB.className, sessions: [], logs: [], subjects: [],
+    users: staff, pendingCredentialReveal: [], liveAttendance: {},
+    settings: { theme:DB.settings.theme, accent:DB.settings.accent, defaultSubjectCode:"", lastSubjectCode:"", autoSave:true,
+                fontSize:DB.settings.fontSize||"normal", reportFormat:DB.settings.reportFormat||"simple", firstSemester:sem, baseSemester:sem }
+  });
+  if(!staff.length) fresh.users = [{ id:"u1", fullName:"Admin", username:"admin", role:"admin", designation:"Admin", userId:"", email:"", mobile:"",
+    branch:"", semester:"", section:"", subject:"", status:"active", studentId:null, lastLogin:null, createdAt:new Date().toISOString(),
+    sessionVersion:0, needsPasswordInit:true, forceChangePassword:true, isSeedDefault:true }];
+  fresh._localSavedAt = Date.now();
+  localStorage.setItem(batchStorageKey(id), JSON.stringify(fresh));
+  BATCHES.list.push({ id, name, status:"active", updatedAt:Date.now() });
+  saveBatches(); pushBatches();
+  // Create its cloud copy right away, so another device can't start it from a blank seed.
+  if(window.FirestoreSync && window.FirestoreSync.enabled) window.FirestoreSync.pushBatchDoc(id, fresh);
+  addLog(`New session created: ${name}`);
 }
 function bindSettingsEvents(){
   document.getElementById("setTheme").onchange = e=>{ DB.settings.theme=e.target.value; saveDB(DB); applyTheme(); render(); };
@@ -3751,10 +3944,11 @@ function bindSettingsEvents(){
   document.getElementById("setSubject").onchange = e=>{ DB.settings.defaultSubjectCode=e.target.value; saveDB(DB); toast("Default subject saved","success"); };
   document.getElementById("setAutoSave").onchange = e=>{ DB.settings.autoSave=e.target.checked; saveDB(DB); };
   document.getElementById("setReportFormat").onchange = e=>{ DB.settings.reportFormat=e.target.value; state.reportFormatOverride=null; saveDB(DB); toast("Default report format saved","success"); };
+  bindSessionsCard();
   const howToCloud = document.getElementById("howToCloud");
   if(howToCloud) howToCloud.onclick = ()=>{ state.view="about"; render(); };
   document.getElementById("resetAppBtn").onclick = async ()=>{
-    const ok = await confirmModal({title:"Reset application?", message:"This erases ALL students, history and settings on this device. This cannot be undone.", confirmText:"Erase Everything", danger:true});
+    const ok = await confirmModal({title:"Reset application?", message:"This erases ALL students, history and settings of the open session on this device. This cannot be undone.", confirmText:"Erase Everything", danger:true});
     if(ok){ localStorage.removeItem(STORAGE_KEY); location.reload(); }
   };
 }
@@ -4170,23 +4364,19 @@ function renderSubjects(){
   let list = allSubjects();
   const q = state.subjectSearch.trim().toLowerCase();
   if(q) list = list.filter(s => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || (s.faculty||"").toLowerCase().includes(q));
-  if(state.subjectSemFilter !== "all") list = list.filter(s => String(s.semester) === state.subjectSemFilter);
+  list = list.filter(s => semOf(s) === viewSem());
   if(state.subjectStatusFilter !== "all") list = list.filter(s => s.status === state.subjectStatusFilter);
   if(state.subjectTypeFilter !== "all") list = list.filter(s => s.type === state.subjectTypeFilter);
   const semesters = Array.from(new Set(allSubjects().map(s=>String(s.semester)))).sort();
 
   return `
   <div class="section-title">
-    <h2>📚 Subjects <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length} of ${allSubjects().length})</span></h2>
+    <h2>📚 Subjects <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length})</span></h2>
     <button class="btn btn-primary btn-sm" id="addSubjectBtn">➕ Add Subject</button>
   </div>
   <div class="panel">
     <div class="panel-toolbar">
       <div class="search-input"><span class="ic">🔍</span><input id="subjectSearch" placeholder="Search code, name, faculty..." value="${escapeHtml(state.subjectSearch)}"></div>
-      <select class="field-input" id="subjectSemFilter" style="max-width:150px;">
-        <option value="all" ${state.subjectSemFilter==='all'?'selected':''}>All semesters</option>
-        ${semesters.map(sem=>`<option value="${sem}" ${state.subjectSemFilter===sem?'selected':''}>Semester ${sem}</option>`).join("")}
-      </select>
       <select class="field-input" id="subjectTypeFilter" style="max-width:140px;">
         <option value="all" ${state.subjectTypeFilter==='all'?'selected':''}>All types</option>
         <option value="Theory" ${state.subjectTypeFilter==='Theory'?'selected':''}>Theory</option>
@@ -4226,7 +4416,6 @@ function renderSubjects(){
 
 function bindSubjectsEvents(){
   document.getElementById("subjectSearch").oninput = e=>{ state.subjectSearch = e.target.value; renderView(); };
-  document.getElementById("subjectSemFilter").onchange = e=>{ state.subjectSemFilter = e.target.value; renderView(); };
   document.getElementById("subjectTypeFilter").onchange = e=>{ state.subjectTypeFilter = e.target.value; renderView(); };
   document.getElementById("subjectStatusFilter").onchange = e=>{ state.subjectStatusFilter = e.target.value; renderView(); };
   document.getElementById("addSubjectBtn").onclick = ()=> openSubjectModal();
@@ -4314,7 +4503,7 @@ function openSubjectModal(editId){
       <div class="field"><label>Subject Code</label><input class="field-input" id="subCode" autocomplete="off" value="${editing?escapeHtml(editing.code):""}"></div>
       <div class="field"><label>Subject Name</label><input class="field-input" id="subName" value="${editing?escapeHtml(editing.name):""}"></div>
       <div class="field"><label>Faculty</label><input class="field-input" id="subFaculty" placeholder="Not Assigned" value="${editing?escapeHtml(editing.faculty||""):""}"></div>
-      <div class="field"><label>Semester</label><input class="field-input" id="subSemester" type="number" min="1" max="8" value="${editing?escapeHtml(String(editing.semester)):currentSemester()}"></div>
+      <div class="field"><label>Semester</label><input class="field-input" id="subSemester" type="number" min="1" max="8" value="${editing?escapeHtml(String(editing.semester)):viewSem()}"></div>
       <div class="field"><label>Type</label>
         <select class="field-input" id="subType">
           <option value="Theory" ${!editing||editing.type==='Theory'?'selected':''}>Theory</option>
@@ -4993,6 +5182,43 @@ function bindLogsEvents(){
 /* ---------------------------------------------------------
    BACKUP (admin only)
 --------------------------------------------------------- */
+// Adds what is missing and updates the attendance dates found in the file.
+// Nothing that is only in the app gets removed.
+function mergeBackup(file){
+  const now = Date.now(), n = { updated:0, added:0, students:0 };
+  const gone = k => new Set(DB[k]||[]);
+  const goneStu = gone("deletedStudentIds"), goneSub = gone("deletedSubjectIds"),
+        goneSes = gone("deletedSessionIds"), goneUsr = gone("deletedUserIds");
+  const same = (a,b) => !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase();
+  const idMap = {};
+  (file.students||[]).forEach(f=>{
+    const have = DB.students.find(x=>x.id===f.id) || DB.students.find(x=>same(x.regNo,f.regNo));
+    if(have){ idMap[f.id] = have.id; return; }
+    if(goneStu.has(f.id)) return;
+    DB.students.push({ ...f, updatedAt:now }); n.students++;
+  });
+  (file.subjects||[]).forEach(f=>{
+    if(!findSubject(f.code) && !goneSub.has(f.id)) DB.subjects.push({ ...f, updatedAt:now });
+  });
+  (file.users||[]).forEach(f=>{
+    if(!goneUsr.has(f.id) && !DB.users.some(x=>x.id===f.id || same(x.username,f.username))) DB.users.push(f);
+  });
+  const sig = r => JSON.stringify([!!r.deleted, r.faculty, Object.entries(r.marks||{}).sort()]);
+  (file.sessions||[]).forEach(f=>{
+    if(goneSes.has(f.id)) return;
+    const marks = {};
+    Object.entries(f.marks||{}).forEach(([id,v])=>{ marks[idMap[id]||id] = v; });
+    const rec = { ...f, marks, updatedAt:now };
+    const i = DB.sessions.findIndex(x=>x.id===f.id || (x.subjectCode===f.subjectCode && x.date===f.date && x.time===f.time));
+    if(i < 0){ DB.sessions.push(rec); n.added++; }
+    else if(sig(DB.sessions[i]) !== sig(rec)){
+      DB.sessions[i] = { ...rec, id:DB.sessions[i].id, version:(DB.sessions[i].version||1)+1 }; n.updated++;
+    }
+  });
+  DB.sessions.sort((a,b)=> b.date.localeCompare(a.date));
+  return n;
+}
+
 function renderBackup(){
   return `
   <div class="settings-grid">
@@ -5004,7 +5230,7 @@ function renderBackup(){
     </div>
     <div class="card settings-card">
       <h4>📥 Import</h4>
-      <p class="sub" style="text-align:left;">Restore from a previously exported JSON backup. This replaces current data.</p>
+      <p class="sub" style="text-align:left;">Updates the attendance dates found in the file and adds missing records. Other data stays as it is.</p>
       <input type="file" id="importFile" accept="application/json" class="field-input">
       <button class="btn btn-primary btn-block" id="importJsonBtn" style="margin-top:10px;">📥 Import & Restore</button>
     </div>
@@ -5019,12 +5245,16 @@ function bindBackupEvents(){
     const file = document.getElementById("importFile").files[0];
     if(!file){ toast("Choose a JSON file first","error"); return; }
     const reader = new FileReader();
-    reader.onload = ()=>{
+    reader.onload = async ()=>{
       try{
         const parsed = JSON.parse(reader.result);
-        if(!parsed.students) throw new Error("Invalid backup file");
-        DB = parsed; saveDB(DB); addLog("Data restored from backup file");
-        toast("Backup restored","success"); render();
+        if(!Array.isArray(parsed.students) || !Array.isArray(parsed.sessions)) throw new Error("Invalid backup file");
+        const ok = await confirmModal({ title:"Import this file?", message:"Attendance dates in the file will overwrite the same dates in the app. Other data is not removed.", confirmText:"Import" });
+        if(!ok) return;
+        const n = mergeBackup(parsed);
+        saveDB(DB, {immediate:true}); addLog(`Backup imported: ${n.updated} updated, ${n.added} added`);
+        render();
+        toast(`Imported: ${n.updated} updated, ${n.added} attendance added, ${n.students} students added`,"success");
       }catch(e){ toast("Invalid backup file","error"); }
     };
     reader.readAsText(file);
@@ -5091,6 +5321,7 @@ async function boot(){
   // Sync status/toasts still never surface to a signed-out person — see
   // the currentUser guards inside connectCloudSync/setSyncStatus.
   connectCloudSync();
+  syncBatches().then(changed=>{ if(changed && !currentUser) render(); });
 }
 document.addEventListener("DOMContentLoaded", boot);
 

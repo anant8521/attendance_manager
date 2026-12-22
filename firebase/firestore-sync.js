@@ -53,7 +53,14 @@ import {
   signInAnonymously, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
 
-const DOC_REF = FIREBASE_ENABLED ? doc(db, "appData", "main") : null;
+// One Firestore document per session (batch): "main" is the original session,
+// every other session is its own document. app.js writes the resolved id into
+// localStorage before this module runs. A separate small document,
+// appData/batches, lists the sessions so every device knows about them.
+const BATCH_ID = (localStorage.getItem("esh_active_batch") || "main");
+const DOC_ID = /^[A-Za-z0-9_]+$/.test(BATCH_ID) && BATCH_ID !== "batches" ? BATCH_ID : "main";
+const DOC_REF = FIREBASE_ENABLED ? doc(db, "appData", DOC_ID) : null;
+const REG_REF = FIREBASE_ENABLED ? doc(db, "appData", "batches") : null;
 
 let ready = false;
 let pushTimer = null;
@@ -217,7 +224,36 @@ function push(dbObject, opts) {
   }, 250);
 }
 
+async function ensureAuth() {
+  if (auth.currentUser) return;
+  await new Promise((resolve) => {
+    const unsub = onAuthStateChanged(auth, (user) => { unsub(); resolve(user); });
+    signInAnonymously(auth).catch(() => resolve(null));
+  });
+}
+/** The list of sessions (batches) kept in appData/batches, or null. */
+async function pullRegistry() {
+  if (!FIREBASE_ENABLED) return null;
+  try {
+    await ensureAuth();
+    const snap = await getDoc(REG_REF);
+    return snap.exists() ? (snap.data().list || null) : null;
+  } catch (e) { return null; }
+}
+async function pushRegistry(list) {
+  if (!FIREBASE_ENABLED) return;
+  try { await ensureAuth(); await setDoc(REG_REF, { list, _updatedAt: Date.now() }); }
+  catch (e) { console.warn("Session list not synced:", e.message || e); }
+}
+/** Creates the cloud document of a brand-new session. */
+async function pushBatchDoc(id, dbObject) {
+  if (!FIREBASE_ENABLED || !/^[A-Za-z0-9_]+$/.test(id)) return;
+  try { await ensureAuth(); await setDoc(doc(db, "appData", id), { db: dbObject, _updatedAt: Date.now() }); }
+  catch (e) { console.warn("New session not uploaded:", e.message || e); }
+}
+
 window.FirestoreSync = {
+  pullRegistry, pushRegistry, pushBatchDoc,
   init,
   push,
   pullLatest,
