@@ -68,6 +68,7 @@ function switchBatch(id){
    STORAGE
 --------------------------------------------------------- */
 function migrateDB(db){
+  ["results","internalMarks","timetable","holidays"].forEach(k=>{ if(!db[k]) db[k] = []; });   // results, marks, timetable modules
   if(!db.enrollments) db.enrollments = [];   // academic module: enrollment rounds
   if(!db.carryPapers) db.carryPapers = [];   // academic module: carry papers
   // Bring older locally-saved databases (pre subject-code / soft-delete history) up to date.
@@ -291,6 +292,10 @@ function mergeCloudDB(localDB, remoteDB){
     sessions: mergeById(localDB.sessions, remoteDB.sessions, deletedSessionIds),
     enrollments: mergeById(localDB.enrollments||[], remoteDB.enrollments||[], []),
     carryPapers: mergeById(localDB.carryPapers||[], remoteDB.carryPapers||[], []),
+    results: mergeById(localDB.results||[], remoteDB.results||[], []),
+    internalMarks: mergeById(localDB.internalMarks||[], remoteDB.internalMarks||[], []),
+    timetable: mergeById(localDB.timetable||[], remoteDB.timetable||[], []),
+    holidays: mergeById(localDB.holidays||[], remoteDB.holidays||[], []),
     logs: mergeLogs(localDB.logs, remoteDB.logs),
     pendingCredentialReveal: (localDB.pendingCredentialReveal||[]).length
       ? localDB.pendingCredentialReveal
@@ -412,8 +417,9 @@ function viewSem(){ return state.viewSem || currentSemester(); }
 function inView(r){ return semOfCode(r.subjectCode) === viewSem(); }
 function pickerSubjects(){
   const sem = viewSem();
+  const mine = x => !(DB.settings.facultyOnlyAssigned && isFaculty()) || facultyOwns(x);
   // A finished semester's subjects are archived but can still be opened here.
-  return allSubjects().filter(x => semOf(x) === sem && (sem < currentSemester() || x.status === "Active"));
+  return allSubjects().filter(x => semOf(x) === sem && (sem < currentSemester() || x.status === "Active") && mine(x));
 }
 function semSwitchHtml(){
   const cur = currentSemester();
@@ -697,6 +703,9 @@ function doLogout(){
   render();
 }
 function isAdmin(){ return currentUser && currentUser.role === "admin"; }
+// Staff are all role "admin"; the designation says what they are: Admin, HOD or Teacher.
+function isHod(){ return isAdmin() && ["Admin","HOD"].includes(currentUser.designation || "Admin"); }
+function isFaculty(){ return isAdmin() && !isHod(); }
 function myStudentRecord(){
   return currentUser && currentUser.studentId ? DB.students.find(s=>s.id===currentUser.studentId) : null;
 }
@@ -1635,7 +1644,9 @@ const NAV = [
   { id:"attendance", ic:"📋", label:"Mark Attendance", roles:["admin"] },
   { id:"students", ic:"👥", label:"Students List", roles:["admin"] },
   { id:"subjects", ic:"📚", label:"Subjects", roles:["admin"] },
-  { id:"academic", ic:"🎓", label:"Enrollment & Status", roles:["admin"] },
+  { id:"academic", ic:"🎓", label:"Enrollment & Status", roles:["admin"], hodOnly:true },
+  { id:"results", ic:"📝", label:"Results & Marks", roles:["admin"] },
+  { id:"timetable", ic:"🗓️", label:"Timetable", roles:["admin","student"] },
   { id:"registers", ic:"📗", label:"Attendance Registers", roles:["admin"] },
   { id:"history", ic:"🕘", label:"Attendance History", roles:["admin"] },
   { id:"reports", ic:"📊", label:"Reports", roles:["admin"] },
@@ -1647,7 +1658,7 @@ const NAV = [
   { id:"backup", ic:"💾", label:"Backup & Restore", roles:["admin"] },
   { id:"about", ic:"ℹ️", label:"About", roles:["admin","student"] }
 ];
-function navFor(role){ return NAV.filter(n=>n.roles.includes(role)); }
+function navFor(role){ return NAV.filter(n=>n.roles.includes(role) && !(n.hodOnly && !isHod())); }
 const BOTTOM_NAV_ADMIN = ["attendance","students","history","reports","settings"];
 const BOTTOM_NAV_STUDENT = ["my-attendance","profile","about"];
 
@@ -1745,7 +1756,7 @@ function headerTitle(){
   const map = {
     attendance:"📋 Mark Attendance", students:"👥 Students List", registers:"📗 Attendance Registers", history:"🕘 Attendance History",
     reports:"📊 Attendance Reports", "my-attendance":"📗 My Attendance", settings:"⚙️ Settings", profile:"🔐 Profile & Security", users:"🔑 User Management",
-    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status"
+    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status", results:"📝 Results & Marks", timetable:"🗓️ Timetable"
   };
   return map[state.view] || "📚 Subject List";
 }
@@ -1757,7 +1768,9 @@ function headerSub(){
     users:"Add, edit, deactivate and reset passwords for Admin/Teacher and Student accounts",
     logs:"Full record of who did what, and when", backup:"Export, import and reset your data",
     about:"Class Attendance Manager — built for everyday classroom use",
-    academic:"Enrollment rounds, academic status, carry papers and 75% attendance check"
+    academic:"Enrollment rounds, academic status, carry papers and 75% attendance check",
+    results:"Internal marks, board results, verification and import",
+    timetable:"Weekly class timetable, rooms and holidays"
   };
   return map[state.view] || "";
 }
@@ -1840,7 +1853,11 @@ function renderView(){
       case "attendance": el.innerHTML = renderAttendance(); bindAttendanceEvents(); break;
       case "students": el.innerHTML = renderStudents(); bindStudentsEvents(); break;
       case "subjects": el.innerHTML = renderSubjects(); bindSubjectsEvents(); break;
-      case "academic": el.innerHTML = renderAcademic(); bindAcademicEvents(); break;
+      case "academic":
+        if(!isHod()){ el.innerHTML = `<div class="panel" style="padding:24px;text-align:center;">🔒 Only the HOD / Admin can open Enrollment & Status.</div>`; break; }
+        el.innerHTML = renderAcademic(); bindAcademicEvents(); break;
+      case "results": el.innerHTML = renderResults(); bindResultsEvents(); break;
+      case "timetable": el.innerHTML = renderTimetable(); bindTimetableEvents(); break;
       case "registers": el.innerHTML = renderRegisters(); bindRegistersEvents(); break;
       case "history": el.innerHTML = renderHistory(); bindHistoryEvents(); break;
       case "reports": el.innerHTML = renderReportsPage(); bindReportsPageEvents(); break;
@@ -1853,10 +1870,10 @@ function renderView(){
       case "about": el.innerHTML = renderAbout(); break;
       default: el.innerHTML = "";
     }
-    if(isArchivedBatch() && ["attendance","students","subjects","academic","registers","history","reports","my-attendance"].includes(state.view)){
+    if(isArchivedBatch() && ["attendance","students","subjects","academic","results","timetable","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", `<div class="note-strip">📁 <span><b>Archived session ${escapeHtml(activeBatchInfo().name)}</b> — kept separate from your current sessions.</span></div>`);
     }
-    if(["attendance","subjects","academic","registers","history","reports","my-attendance"].includes(state.view)){
+    if(["attendance","subjects","academic","results","timetable","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", semSwitchHtml());
       bindSemSwitch();
     }
@@ -3927,6 +3944,11 @@ function renderSettings(){
       <button class="btn btn-sm" id="howToCloud">📖 How to connect Firebase</button>`}
     </div>
     ${renderSessionsCard()}
+    <div class="card settings-card"><h4>🏛️ HOD & Teacher access</h4>
+      <div class="settings-row"><span class="lbl">Teachers mark only their own subjects<small>Matches the teacher's name with the subject's faculty</small></span>
+        <label class="switch"><input type="checkbox" id="facultyOnlyToggle" ${DB.settings.facultyOnlyAssigned?"checked":""}><span class="slider"></span></label></div>
+      <p class="sub" style="text-align:left;margin:8px 0 0;">Set a user's designation to <b>HOD</b> in User Management. HOD and Admin can open Enrollment & Status, verify results and edit the timetable. Teachers can enter internal marks and see the timetable.</p>
+    </div>
     <div class="card settings-card">
       <h4>⚠️ Danger Zone</h4>
       <button class="btn btn-danger btn-block" id="resetAppBtn">🗑️ Reset Application (erase all local data)</button>
@@ -4042,6 +4064,8 @@ function bindSettingsEvents(){
   document.getElementById("setAutoSave").onchange = e=>{ DB.settings.autoSave=e.target.checked; saveDB(DB); };
   document.getElementById("setReportFormat").onchange = e=>{ DB.settings.reportFormat=e.target.value; state.reportFormatOverride=null; saveDB(DB); toast("Default report format saved","success"); };
   bindSessionsCard();
+  const fo = document.getElementById("facultyOnlyToggle");
+  if(fo) fo.onchange = ()=>{ DB.settings.facultyOnlyAssigned = fo.checked; saveDB(DB); addLog(`Teachers mark only assigned subjects: ${fo.checked?"on":"off"}`); toast("Saved","success"); };
   const howToCloud = document.getElementById("howToCloud");
   if(howToCloud) howToCloud.onclick = ()=>{ state.view="about"; render(); };
   document.getElementById("resetAppBtn").onclick = async ()=>{
@@ -4143,6 +4167,7 @@ function renderMyAttendance(){
   // markup itself is identical on desktop and mobile.
   return `
   ${studentAcademicCard(myRec)}
+  ${studentResultsCard(myRec)}
   ${renderMobileAttendanceHero(overall)}
   ${renderMobileAttentionStatus(perSubject)}
 
@@ -4815,7 +4840,7 @@ function renderAdminAccountsSection(allAdmins){
           <tr>
             <td class="td-name">${escapeHtml(u.fullName)}${u.id===currentUser.id?' <span class="pill unmarked" style="padding:2px 8px;">you</span>':''}${u.id==='u1'?' <span class="pill unmarked" style="padding:2px 8px;">primary</span>':''}</td>
             <td class="roll-mono">${escapeHtml(u.username)}</td>
-            <td>${u.designation==='Admin'?'🛡️ Admin':'👨‍🏫 Teacher'}</td>
+            <td>${u.designation==='Admin'?'🛡️ Admin':u.designation==='HOD'?'🏛️ HOD':'👨‍🏫 Teacher'}</td>
             <td>${statusPill(u.status)}</td>
             <td style="font-size:12px;color:var(--text-faint);">${u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "Never"}</td>
             <td class="td-status">
@@ -4864,7 +4889,7 @@ function bindUserRowActions(){
   document.querySelectorAll("[data-approve-user]").forEach(b=>{
     b.onclick = async ()=>{
       const u = DB.users.find(x=>x.id===b.dataset.approveUser);
-      if(u.role==="admin" && currentUser.id!=="u1"){ toast("Only the Primary Admin can approve Admin/Teacher registrations","error"); return; }
+      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only the Primary Admin or HOD can approve Admin/Teacher registrations","error"); return; }
       const ok = await confirmModal({title:"Approve this registration?", message:`${u.fullName} will be able to sign in immediately.`, confirmText:"Approve"});
       if(!ok) return;
       if(u.role==="student" && u.pendingProfile){
@@ -4888,7 +4913,7 @@ function bindUserRowActions(){
   document.querySelectorAll("[data-reject-user]").forEach(b=>{
     b.onclick = async ()=>{
       const u = DB.users.find(x=>x.id===b.dataset.rejectUser);
-      if(u.role==="admin" && currentUser.id!=="u1"){ toast("Only the Primary Admin can reject Admin/Teacher registrations","error"); return; }
+      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only the Primary Admin or HOD can reject Admin/Teacher registrations","error"); return; }
       const ok = await confirmModal({title:"Reject this registration?", message:`${u.fullName} will not be able to sign in. The request stays on record as Rejected.`, confirmText:"Reject", danger:true});
       if(!ok) return;
       u.status = "rejected";
@@ -5067,7 +5092,8 @@ function openUserModal(editId, presetRole){
       <div class="field" id="umUserIdWrap"><label>Registration No.${reqStar()}</label><input class="field-input" id="umUserId" value="${editing?escapeHtml(editing.userId||""):""}"></div>
       <div class="field" id="umDesignationWrap"><label>Designation</label>
         <select class="field-input" id="umDesignation">
-          <option value="Teacher" ${editing?.designation!=='Admin'?'selected':''}>Teacher</option>
+          <option value="Teacher" ${!["Admin","HOD"].includes(editing?.designation)?'selected':''}>Teacher</option>
+          <option value="HOD" ${editing?.designation==='HOD'?'selected':''}>HOD</option>
           <option value="Admin" ${editing?.designation==='Admin'?'selected':''}>Admin</option>
         </select>
       </div>
@@ -5301,7 +5327,7 @@ function mergeBackup(file){
   (file.users||[]).forEach(f=>{
     if(!goneUsr.has(f.id) && !DB.users.some(x=>x.id===f.id || same(x.username,f.username))) DB.users.push(f);
   });
-  ["enrollments","carryPapers"].forEach(k=>{
+  ["enrollments","carryPapers","results","internalMarks","timetable","holidays"].forEach(k=>{
     DB[k] = DB[k] || [];
     (file[k]||[]).forEach(f=>{ if(!DB[k].some(x=>x.id===f.id)) DB[k].push({ ...f, updatedAt:now }); });
   });

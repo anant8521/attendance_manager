@@ -81,34 +81,48 @@ function renderAcademic(){
   ${tab==="carry" ? acCarryHtml() : tab==="eligibility" ? acEligibilityHtml() : acEnrollHtml()}`;
 }
 
+// Reasons a student cannot be enrolled yet. Empty list = eligible.
+function enrollmentBlockers(st, sem){
+  const b = derCheck(st.id, sem).slice(), status = st.academicStatus || "Regular";
+  if(["Semester Not Eligible","Supplementary Candidate","Discontinued","Academic Break","Passed / Completed"].includes(status)) b.push(`Status: ${status}`);
+  if((DB.results||[]).some(r=>!r.deleted && r.studentId===st.id && Number(r.semester)===sem-1 && !r.verified)) b.push("Previous semester result not verified");
+  return b;
+}
+function enrolledAny(sid, sem){ return enrollmentOf(sid,sem,1) || enrollmentOf(sid,sem,2); }
+
 function acEnrollHtml(){
-  const sem = viewSem(), list = acRoster();
+  const sem = viewSem(), list = acRoster(), round = state.acRound || 1;
   const r1 = list.filter(s=>enrollmentOf(s.id,sem,1)).length, r2 = list.filter(s=>enrollmentOf(s.id,sem,2)).length;
-  const pending = list.filter(s=>!enrollmentOf(s.id,sem,1) && !enrollmentOf(s.id,sem,2)).length;
-  const btn = (attr, v, label) => `<button type="button" class="btn btn-sm btn-success" ${attr}="${v}">${label}</button>`;
+  const eligible = list.filter(s=>!enrolledAny(s.id,sem) && !enrollmentBlockers(s,sem).length);
+  const waiting = list.filter(s=>!enrolledAny(s.id,sem)).length;
   return `
-  <div class="note-strip" style="margin-top:0;">ℹ️ <span>Classes and attendance go on from the first day. Enrollment is recorded separately and never changes attendance. Round 1 is kept even after Round 2.</span></div>
+  <div class="note-strip" style="margin-top:0;">ℹ️ <span>Add carry papers or import and verify results first. Only <b>eligible</b> students can be approved. Attendance is never affected by enrollment.</span></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center;">
-    ${acChip(`${ordinalSuffix(sem)} Sem · ${list.length} students`)} ${acChip(`Round 1: ${r1}`, "ok")} ${acChip(`Round 2: ${r2}`, "ok")} ${acChip(`Awaiting: ${pending}`, pending?"warn":"muted")}
+    <span style="font-size:13px;font-weight:600;">Approving for:</span>
+    <button type="button" class="btn btn-sm ${round===1?"btn-gold":""}" data-ac-round="1">Round 1 · after regular result</button>
+    <button type="button" class="btn btn-sm ${round===2?"btn-gold":""}" data-ac-round="2">Round 2 · after supplementary result</button>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center;">
+    ${acChip(`${ordinalSuffix(sem)} Sem · ${list.length} students`)} ${acChip(`Round 1: ${r1}`, "ok")} ${acChip(`Round 2: ${r2}`, "ok")} ${acChip(`Waiting: ${waiting}`, waiting?"warn":"muted")}
     <span style="flex:1"></span>
-    <button type="button" class="btn btn-sm" id="acBulk1">✅ Approve Round 1 for all pending</button>
-    <button type="button" class="btn btn-sm" id="acBulk2">✅ Approve Round 2 for all pending</button>
+    <button type="button" class="btn btn-sm btn-success" id="acApproveAll" ${eligible.length?"":"disabled"}>✅ Approve all eligible (${eligible.length})</button>
   </div>
   <div class="panel" style="overflow-x:auto;">
     <table class="roster">
-      <thead><tr><th>Roll</th><th>Name</th><th>Status</th><th>Round 1</th><th>Round 2</th><th></th></tr></thead>
+      <thead><tr><th>Roll</th><th>Name</th><th>Status</th><th>Enrollment</th><th></th></tr></thead>
       <tbody>${list.map(st=>{
-        const lab = enrollmentLabel(st, sem), e1 = enrollmentOf(st.id,sem,1), e2 = enrollmentOf(st.id,sem,2), warn = derCheck(st.id, sem);
-        const cell = (e, round) => e
-          ? `<div style="font-size:12.5px;">✅ ${escapeHtml(e.date)}<br><span style="color:var(--text-dim);">${escapeHtml(e.approvedBy||"")}</span> <button type="button" class="btn btn-sm" data-ac-undo="${e.id}" title="Withdraw">↩</button></div>`
-          : btn("data-ac-enr", `${st.id}|${round}`, "Approve");
+        const lab = enrollmentLabel(st, sem), e = enrolledAny(st.id, sem), blockers = e ? [] : enrollmentBlockers(st, sem);
+        const action = e
+          ? `<div style="font-size:12.5px;">✅ Round ${e.round} · ${escapeHtml(e.date)}<br><span style="color:var(--text-dim);">${escapeHtml(e.approvedBy||"")}</span> <button type="button" class="btn btn-sm" data-ac-undo="${e.id}" title="Withdraw">↩</button></div>`
+          : blockers.length
+            ? `<div style="font-size:11.5px;color:#c23030;line-height:1.5;">Not eligible:<br>• ${blockers.map(escapeHtml).join("<br>• ")}</div>`
+            : `<button type="button" class="btn btn-sm btn-success" data-ac-enr="${st.id}">Approve</button>`;
         return `<tr>
           <td class="roll-mono">${escapeHtml(st.rollNo)}</td>
           <td class="td-name">${escapeHtml(st.name)}<div style="font-size:11.5px;font-weight:400;color:var(--text-dim);">${escapeHtml(st.academicStatus||"Regular")} · Batch ${escapeHtml(st.admissionBatch||activeBatchInfo().name)}${st.attendingBatch&&st.attendingBatch!==(st.admissionBatch||activeBatchInfo().name)?` → attends ${escapeHtml(st.attendingBatch)}`:""}</div></td>
-          <td>${acChip(lab.text, lab.kind)}${warn.length?`<div style="font-size:11.5px;color:#c23030;margin-top:4px;">⚠️ ${warn.map(escapeHtml).join("<br>⚠️ ")}</div>`:""}</td>
-          <td>${cell(e1,1)}</td><td>${cell(e2,2)}</td>
+          <td>${acChip(lab.text, lab.kind)}</td><td>${action}</td>
           <td><button type="button" class="btn btn-sm" data-ac-edit="${st.id}">✏️ Status</button></td></tr>`;
-      }).join("") || `<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--text-dim);">No students in this semester.</td></tr>`}</tbody>
+      }).join("") || `<tr><td colspan="5" style="padding:20px;text-align:center;color:var(--text-dim);">No students in this semester.</td></tr>`}</tbody>
     </table>
   </div>`;
 }
@@ -183,12 +197,10 @@ function bindAcademicEvents(){
   const rerender = ()=>{ saveDB(DB); renderView(); };
   document.querySelectorAll("[data-ac-tab]").forEach(b=> b.onclick = ()=>{ state.acTab = b.dataset.acTab; renderView(); });
 
+  document.querySelectorAll("[data-ac-round]").forEach(b=> b.onclick = ()=>{ state.acRound = Number(b.dataset.acRound); renderView(); });
   document.querySelectorAll("[data-ac-enr]").forEach(b=> b.onclick = async ()=>{
-    const [sid, r] = b.dataset.acEnr.split("|"), round = Number(r), sem = viewSem(), st = studentById(sid);
-    const warn = derCheck(sid, sem);
-    const ok = await confirmModal({ title:`Approve ${round===1?"First":"Second"} Round enrollment?`,
-      message:`${st.name} (${st.rollNo}) — ${ordinalSuffix(sem)} Semester.` + (warn.length ? ` DER 2023 check: ${warn.join("; ")}. Approve anyway?` : ""),
-      confirmText:"Approve" });
+    const sid = b.dataset.acEnr, sem = viewSem(), round = state.acRound || 1, st = studentById(sid);
+    const ok = await confirmModal({ title:`Approve Round ${round} enrollment?`, message:`${st.name} (${st.rollNo}) — ${ordinalSuffix(sem)} Semester.`, confirmText:"Approve" });
     if(!ok) return;
     approveEnrollment(sid, sem, round); toast("Enrollment approved","success"); rerender();
   });
@@ -198,18 +210,15 @@ function bindAcademicEvents(){
     if(!ok) return;
     e.deleted = true; e.updatedAt = Date.now(); addLog(`Enrollment withdrawn (Round ${e.round}, ${ordinalSuffix(Number(e.semester))} Sem): ${st.name}`); rerender();
   });
-  [1,2].forEach(round=>{
-    const b = document.getElementById("acBulk"+round); if(!b) return;
-    b.onclick = async ()=>{
-      const sem = viewSem();
-      const todo = acRoster().filter(s=>!enrollmentOf(s.id,sem,round) && !derCheck(s.id,sem).length
-        && !["Semester Not Eligible","Supplementary Candidate","Discontinued","Academic Break","Passed / Completed"].includes(s.academicStatus||"Regular"));
-      if(!todo.length){ toast("No eligible pending students","info"); return; }
-      const ok = await confirmModal({ title:`Approve Round ${round}?`, message:`${todo.length} student(s) will be enrolled in ${ordinalSuffix(sem)} Sem. Students with a rule warning or a hold status are skipped.`, confirmText:"Approve all" });
-      if(!ok) return;
-      todo.forEach(s=>approveEnrollment(s.id, sem, round)); toast(`${todo.length} enrolled`,"success"); rerender();
-    };
-  });
+  const all = document.getElementById("acApproveAll");
+  if(all) all.onclick = async ()=>{
+    const sem = viewSem(), round = state.acRound || 1;
+    const todo = acRoster().filter(s=>!enrolledAny(s.id,sem) && !enrollmentBlockers(s,sem).length);
+    if(!todo.length){ toast("No eligible students","info"); return; }
+    const ok = await confirmModal({ title:`Approve Round ${round}?`, message:`${todo.length} eligible student(s) will be enrolled in ${ordinalSuffix(sem)} Sem. Students who are not eligible are left out.`, confirmText:"Approve all" });
+    if(!ok) return;
+    todo.forEach(s=>approveEnrollment(s.id, sem, round)); toast(`${todo.length} enrolled`,"success"); rerender();
+  };
   document.querySelectorAll("[data-ac-edit]").forEach(b=> b.onclick = ()=> openAcademicModal(b.dataset.acEdit));
 
   const add = document.getElementById("acAddCarry"); if(add) add.onclick = openCarryModal;
