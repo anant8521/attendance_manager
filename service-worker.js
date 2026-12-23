@@ -2,7 +2,7 @@
 // Caches the app shell so the whole app works with zero internet connection.
 // Bump CACHE_NAME whenever you change any cached file so clients pick up the update.
 
-const CACHE_NAME = "esh-attendance-v38";
+const CACHE_NAME = "esh-attendance-v40";
 
 // App code — changes often, and staleness here is dangerous (a critical bug
 // fix could ship in the source but still appear broken in the browser

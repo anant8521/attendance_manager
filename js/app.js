@@ -334,17 +334,32 @@ function subjectsWithHistory(){
    subjects are only Archived, never deleted, so their history stays.
 --------------------------------------------------------- */
 const SEM6_SUBJECTS = [
-  ["T2420601",  "Utilization of Electrical Energy", "Theory"],
-  ["T2420602",  "Electrical Installation, Testing and Commissioning", "Theory"],
-  ["P2420602",  "Electrical Installation, Testing and Commissioning (Lab)", "Lab"],
-  ["T2420603C", "Electrification of Building Complexes", "Theory"],
-  ["P2420603C", "Electrification of Building Complexes (Lab)", "Lab"],
-  ["T2400604G",  "Electric Vehicle (Advanced)", "Theory"],
-  ["P2400604G",  "Electric Vehicle (Advanced) (Lab)", "Lab"],
-  ["P2420605",  "Major Project", "Lab"],
-  ["T2400408",  "Employability Skills Development", "Theory"],
-  ["T2400110",  "Community/Society Development", "Theory"]
+  // [code, name, type, faculty] — faculty as per the 2026-27 6th Sem timetable
+  ["T2420601",  "Utilization of Electrical Energy", "Theory", "Madhav Kumar"],
+  ["T2420602",  "Electrical Installation, Testing and Commissioning", "Theory", "Swati Sharma"],
+  ["P2420602",  "Electrical Installation, Testing and Commissioning (Lab)", "Lab", "Swati Sharma"],
+  ["T2420603C", "Electrification of Building Complexes", "Theory", "Jusi Kumari"],
+  ["P2420603C", "Electrification of Building Complexes (Lab)", "Lab", "Jusi Kumari"],
+  ["T2400604G", "Electric Vehicle (Advanced)", "Theory", "Jay Banerjee"],
+  ["P2400604G", "Electric Vehicle (Advanced) (Lab)", "Lab", "Jay Banerjee"],
+  ["P2420605",  "Major Project", "Lab", "Madhav Kumar & All EE Faculties"],
+  ["T2400408",  "Employability Skills Development", "Theory", "Ekata Kumari"],
+  ["T2400110",  "Community/Society Development", "Theory", "Dr. Gopal Chauta"]
 ];
+// Fills in the teacher for 6th-sem subjects that were created without one
+// (e.g. 6th Sem was started with an earlier version). Never overwrites a
+// teacher someone already typed in.
+function fillSem6Faculty(){
+  if(ACTIVE_BATCH !== "main") return;
+  const now = Date.now(); let changed = false;
+  SEM6_SUBJECTS.forEach(([code,,,faculty])=>{
+    const sub = DB.subjects.find(x=>x.id === "sub6_"+code);
+    if(!sub || sub.faculty) return;
+    sub.faculty = faculty; sub.updatedAt = now; changed = true;
+    DB.sessions.forEach(x=>{ if(x.subjectCode === sub.code && !x.faculty) x.faculty = faculty; });
+  });
+  if(changed){ saveDB(DB, {immediate:true}); addLog("6th semester teachers assigned from the timetable"); }
+}
 // The semester a session was started in (the original session started in 5th).
 function firstSem(){ return Number(DB.settings.firstSemester) || 5; }
 function semSplit(){ return currentSemester() > firstSem(); }
@@ -372,10 +387,10 @@ function startNextSemester(n){
     if(semOf(s) < n && s.status === "Active"){ s.status = "Archived"; s.updatedAt = now; }
   });
   // The ready-made 6th semester list is for the original session only.
-  if(n === 6 && ACTIVE_BATCH === "main") SEM6_SUBJECTS.forEach(([code,name,type])=>{
+  if(n === 6 && ACTIVE_BATCH === "main") SEM6_SUBJECTS.forEach(([code,name,type,faculty])=>{
     if(findSubject(code)) return;
     // Fixed id: two devices doing this can't create duplicate subjects.
-    DB.subjects.push({ id:"sub6_"+code, code, name, semester:6, facultyId:null, faculty:"", type, status:"Active", updatedAt:now });
+    DB.subjects.push({ id:"sub6_"+code, code, name, semester:6, facultyId:null, faculty, type, status:"Active", updatedAt:now });
   });
   DB.settings.baseSemester = n;
   const first = (activeSubjectsList().find(s=>semOf(s)===n)||{}).code || "";
@@ -487,6 +502,9 @@ function generateStudentUsername(student){
 // but enough to catch empty/junk input: a name needs actual letters, a
 // Registration No. needs at least 3 digits in it (generateStudentPassword
 // needs those digits to build the password's numeric half).
+function cleanMobile(m){ return String(m||"").replace(/[\s\-]/g,"").replace(/^(\+?91|0)(?=\d{10}$)/,""); }
+function isValidMobile(m){ return /^[6-9]\d{9}$/.test(cleanMobile(m)); }
+function isValidEmail(e){ return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e||"").trim()); }
 function isValidStudentName(name){
   return !!(name && /[A-Za-z]{2,}/.test(name));
 }
@@ -671,7 +689,7 @@ function doLogout(){
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(SESSION_KEY);
   currentUser = null;
-  state.viewSem = null;
+  state.viewSem = null; state._notifiedPending = 0;
   render();
 }
 function isAdmin(){ return currentUser && currentUser.role === "admin"; }
@@ -889,6 +907,25 @@ function render(){
     saveDB(DB);
     showGeneratedCredentialsModal(creds, 0);
   }
+  maybeShowPendingPopup();
+}
+// Pop-up for Admin/Teacher when new student registrations are waiting.
+// Shown again only if the number of waiting registrations grows.
+function maybeShowPendingPopup(){
+  if(!isAdmin() || document.querySelector(".modal-backdrop")) return;
+  const n = DB.users.filter(u=>u.role==="student" && u.status==="pending").length;
+  if(n <= (state._notifiedPending || 0)){ state._notifiedPending = n; return; }
+  state._notifiedPending = n;
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `<div class="modal"><h3>🔔 New student registration${n===1?"":"s"}</h3>
+    <p class="sub">${n} student${n===1?" is":"s are"} waiting for approval in session <b>${escapeHtml(activeBatchInfo().name)}</b>. Approved students join the ${escapeHtml(ordinalSuffix(currentSemester()))} Semester.</p>
+    <div class="actions"><button class="btn" id="ppLater">Later</button><button class="btn btn-primary" id="ppReview">Review now</button></div></div>`;
+  document.body.appendChild(backdrop);
+  backdrop.querySelector("#ppLater").onclick = ()=> backdrop.remove();
+  backdrop.querySelector("#ppReview").onclick = ()=>{
+    backdrop.remove(); state.userTab = "student"; state.studentUserStatusFilter = "pending"; navigateTo("users");
+  };
 }
 
 let loginClockTimer = null;
@@ -1134,17 +1171,23 @@ function showLoginError(msg){
    Admin/Teacher requests go through the Primary Admin only.
 --------------------------------------------------------- */
 function openStudentRegistrationModal(){
+  if(isArchivedBatch()){ toast("Registration is closed — this session is archived","error"); return; }
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
     <div class="modal" style="max-width:440px;max-height:90vh;overflow:auto;">
       <h3>🎓 Student Registration</h3>
+      <div class="note-strip" style="margin:0 0 12px;">🎓 <span>Session <b>${escapeHtml(activeBatchInfo().name)}</b> · ${escapeHtml(ordinalSuffix(currentSemester()))} Semester</span></div>
       <p class="sub">Submit your details — an Admin/Teacher must approve your account before you can sign in.</p>
       <div id="srError"></div>
       <div class="field"><label>Full Name${reqStar()}</label><input class="field-input" id="srName"></div>
       <div class="field"><label>Class Roll No.${reqStar()}</label><input class="field-input" id="srRoll"></div>
       <div class="field"><label>Registration No.${reqStar()}</label><input class="field-input" id="srReg"></div>
       <div class="field"><label>Board Roll No.${reqStar()}</label><input class="field-input" id="srBoardRoll"></div>
+      <div class="field"><label>Mobile No.${reqStar()}</label><input class="field-input" id="srMobile" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number"></div>
+      <div class="field"><label>Email${reqStar()}</label><input class="field-input" id="srEmail" type="email" placeholder="name@example.com"></div>
+      <div class="field"><label>Parent / Guardian Name${reqStar()}</label><input class="field-input" id="srParentName"></div>
+      <div class="field"><label>Parent / Guardian Mobile No.${reqStar()}</label><input class="field-input" id="srParentMobile" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number"></div>
       <div class="field">
         <label>🔑 Password Preview</label>
         <input class="field-input" id="srPasswordPreview" readonly disabled style="font-family:'JetBrains Mono',monospace;letter-spacing:.5px;color:var(--text-dim);background:var(--surface-2);cursor:not-allowed;">
@@ -1178,13 +1221,23 @@ function openStudentRegistrationModal(){
     const showErr = (msg)=>{ document.getElementById("srError").innerHTML = `<div class="login-error">⚠️ ${escapeHtml(msg)}</div>`; };
     const missing = validateRequired([
       {id:"srName", label:"Full Name"}, {id:"srRoll", label:"Class Roll No."},
-      {id:"srReg", label:"Registration No."}, {id:"srBoardRoll", label:"Board Roll No."}
+      {id:"srReg", label:"Registration No."}, {id:"srBoardRoll", label:"Board Roll No."},
+      {id:"srMobile", label:"Mobile No."}, {id:"srEmail", label:"Email"},
+      {id:"srParentName", label:"Parent / Guardian Name"}, {id:"srParentMobile", label:"Parent / Guardian Mobile No."}
     ]);
     if(missing.length){ showErr(`Please fill in: ${missing.join(", ")}.`); return; }
     const name = document.getElementById("srName").value.trim();
     const rollNo = document.getElementById("srRoll").value.trim();
     const regNo = document.getElementById("srReg").value.trim();
     const boardRoll = document.getElementById("srBoardRoll").value.trim();
+    const mobile = cleanMobile(document.getElementById("srMobile").value);
+    const email = document.getElementById("srEmail").value.trim();
+    const parentName = document.getElementById("srParentName").value.trim();
+    const parentMobile = cleanMobile(document.getElementById("srParentMobile").value);
+    if(!isValidMobile(mobile)){ showErr("Please enter a valid 10-digit Mobile No."); return; }
+    if(!isValidEmail(email)){ showErr("Please enter a valid Email address."); return; }
+    if(!isValidStudentName(parentName)){ showErr("Please enter a valid Parent / Guardian Name (letters only)."); return; }
+    if(!isValidMobile(parentMobile)){ showErr("Please enter a valid 10-digit Parent / Guardian Mobile No."); return; }
     if(!isValidStudentName(name)){ showErr("Please enter a valid Full Name (letters only)."); return; }
     if(!isValidRegNo(regNo)){ showErr("Please enter a valid Registration No. (letters/numbers, at least 3 digits)."); return; }
     const dupeUsername = DB.users.find(u=>u.username.toLowerCase()===regNo.toLowerCase());
@@ -1200,8 +1253,8 @@ function openStudentRegistrationModal(){
     const generatedPw = generateStudentPassword({ name, regNo });
     const user = {
       id:"u"+Date.now(), fullName:name, username:regNo, role:"student", status:"pending",
-      userId:regNo, email:"", mobile:"", branch:"", semester:"", section:"", subject:"",
-      studentId:null, pendingProfile:{ name, rollNo, regNo, boardRoll },
+      userId:regNo, email, mobile, branch:"", semester:"", section:"", subject:"",
+      studentId:null, pendingProfile:{ name, rollNo, regNo, boardRoll, mobile, email, parentName, parentMobile },
       lastLogin:null, createdAt:new Date().toISOString(), sessionVersion:0
     };
     await setUserPassword(user, generatedPw, false);
@@ -1796,10 +1849,12 @@ function renderView(){
     if(isArchivedBatch() && ["attendance","students","subjects","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", `<div class="note-strip">📁 <span><b>Archived session ${escapeHtml(activeBatchInfo().name)}</b> — kept separate from your current sessions.</span></div>`);
     }
-    if(["attendance","students","subjects","registers","history","reports","my-attendance"].includes(state.view)){
+    if(["attendance","subjects","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", semSwitchHtml());
       bindSemSwitch();
     }
+    if(state.view === "students") bindSemSwitch(); // the Students page has its own side panel
+
   });
 }
 function accessDenied(){
@@ -2809,7 +2864,7 @@ function renderStudents(){
   list = [...list].sort((a,b)=> state.studentsSort==="name" ? a.name.localeCompare(b.name) : a.sNo-b.sNo);
   const deletedCount = removedStudents().length;
 
-  return `
+  return `<div class="sem-layout">${renderSemSide()}<div class="sem-main">${semViewStripHtml()}
   <div class="section-title">
     <h2>👥 Students List <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length})</span></h2>
     <div style="display:flex;gap:8px;">
@@ -2842,7 +2897,28 @@ function renderStudents(){
           </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state"><div class="emoji">🔎</div>No students found.</div></td></tr>`}
       </tbody>
     </table>
-  </div>`;
+  </div>
+  </div></div>`;
+}
+
+// Left side panel of the Students List: every previous semester, with its
+// own roster. The current semester stays on the right.
+function renderSemSide(){
+  const cur = currentSemester();
+  const prev = [];
+  for(let n = cur - 1; n >= firstSem(); n--) prev.push(n);
+  return `<aside class="sem-side" aria-label="Previous semesters">
+    <div class="sem-side-title">📁 Previous Semesters</div>
+    ${prev.map(n=>`<button type="button" class="sem-side-btn ${n===viewSem()?'active':''}" data-sem="${n}" aria-pressed="${n===viewSem()}">${ordinalSuffix(n)} Sem<small>${DB.students.filter(x=>inSemRoster(x,n)).length} students</small></button>`).join("")
+      || `<div class="sem-side-empty">None yet</div>`}
+    ${isAdmin() && cur < 6 ? `<button type="button" class="sem-side-btn sem-side-start" data-sem="${cur+1}" title="Start ${ordinalSuffix(cur+1)} semester">➕ ${ordinalSuffix(cur+1)} Sem<small>start</small></button>` : ""}
+  </aside>`;
+}
+function semViewStripHtml(){
+  const cur = currentSemester();
+  if(viewSem() === cur) return `<div class="sem-current-chip">🟢 Current semester: <b>${ordinalSuffix(cur)} Sem</b></div>`;
+  return `<div class="note-strip" style="margin-top:0;">📁 <span>Viewing previous semester: <b>${ordinalSuffix(viewSem())} Sem</b>.
+    <button type="button" class="btn btn-gold btn-sm" data-sem="${cur}" style="margin-left:8px;">↩ Current: ${ordinalSuffix(cur)} Sem</button></span></div>`;
 }
 
 function bindStudentsEvents(){
@@ -2868,13 +2944,14 @@ function bindStudentsEvents(){
   });
 }
 
-function addStudent({name, rollNo, regNo="", boardRoll=""}){
+function addStudent({name, rollNo, regNo="", boardRoll="", mobile="", email="", parentName="", parentMobile=""}, forSem){
+  const target = forSem || viewSem();
   const nextSNo = Math.max(0, ...DB.students.map(s=>s.sNo)) + 1;
   const id = "s" + Date.now();
-  const record = { id, sNo: nextSNo, name, rollNo, regNo, boardRoll, deleted:false, updatedAt: Date.now() };
+  const record = { id, sNo: nextSNo, name, rollNo, regNo, boardRoll, mobile, email, parentName, parentMobile, deleted:false, updatedAt: Date.now() };
   if(semSplit()){
-    if(viewSem() === currentSemester()) record.fromSem = viewSem();
-    else record.removedSems = Array.from({length: currentSemester() - viewSem()}, (_,i)=> viewSem() + 1 + i);
+    if(target === currentSemester()) record.fromSem = target;
+    else record.removedSems = Array.from({length: currentSemester() - target}, (_,i)=> target + 1 + i);
   }
   DB.students.push(record);
   saveDB(DB);
@@ -2895,6 +2972,10 @@ function openStudentModal(editId){
       <div class="field"><label>Class Roll No.${reqStar()}</label><input class="field-input" id="mRoll" value="${editing?escapeHtml(editing.rollNo):""}"></div>
       <div class="field"><label>Registration No.${reqStar()}</label><input class="field-input" id="mReg" value="${editing?escapeHtml(editing.regNo||""):""}"></div>
       <div class="field"><label>Board Roll No.${reqStar()}</label><input class="field-input" id="mBoardRoll" value="${editing?escapeHtml(editing.boardRoll||""):""}"></div>
+      <div class="field"><label>Mobile No.</label><input class="field-input" id="mMobile" type="tel" inputmode="numeric" value="${editing?escapeHtml(editing.mobile||""):""}"></div>
+      <div class="field"><label>Email</label><input class="field-input" id="mEmail" type="email" value="${editing?escapeHtml(editing.email||""):""}"></div>
+      <div class="field"><label>Parent / Guardian Name</label><input class="field-input" id="mParentName" value="${editing?escapeHtml(editing.parentName||""):""}"></div>
+      <div class="field"><label>Parent / Guardian Mobile No.</label><input class="field-input" id="mParentMobile" type="tel" inputmode="numeric" value="${editing?escapeHtml(editing.parentMobile||""):""}"></div>
       <div class="actions">
         <button class="btn" id="mCancel2">Cancel</button>
         <button class="btn btn-primary" id="mSave">${editing?"Save Changes":"Add Student"}</button>
@@ -2914,6 +2995,14 @@ function openStudentModal(editId){
     const rollNo = document.getElementById("mRoll").value.trim();
     const regNo = document.getElementById("mReg").value.trim();
     const boardRoll = document.getElementById("mBoardRoll").value.trim();
+    const mobile = cleanMobile(document.getElementById("mMobile").value);
+    const email = document.getElementById("mEmail").value.trim();
+    const parentName = document.getElementById("mParentName").value.trim();
+    const parentMobile = cleanMobile(document.getElementById("mParentMobile").value);
+    // Optional here (older students don't have them), but must be correct if typed.
+    if(mobile && !isValidMobile(mobile)){ showErr("Mobile No. must be 10 digits."); return; }
+    if(email && !isValidEmail(email)){ showErr("Please enter a valid Email address."); return; }
+    if(parentMobile && !isValidMobile(parentMobile)){ showErr("Parent / Guardian Mobile No. must be 10 digits."); return; }
     const dupeRoll = DB.students.find(s=>!s.deleted && s.rollNo.toLowerCase()===rollNo.toLowerCase() && s.id!==editId);
     if(dupeRoll){ showErr("A student with this Class Roll No. already exists."); return; }
     const dupeReg = DB.students.find(s=>!s.deleted && (s.regNo||"").toLowerCase()===regNo.toLowerCase() && s.id!==editId);
@@ -2922,10 +3011,11 @@ function openStudentModal(editId){
     if(dupeBoard){ showErr("A student with this Board Roll No. already exists."); return; }
     if(editing){
       editing.updatedAt=Date.now(); editing.name=name; editing.rollNo=rollNo; editing.regNo=regNo; editing.boardRoll=boardRoll;
+      Object.assign(editing, { mobile, email, parentName, parentMobile });
       addLog(`Student edited: ${name} (${rollNo})`);
       toast("Student updated","success");
     }else{
-      addStudent({name, rollNo, regNo, boardRoll});
+      addStudent({name, rollNo, regNo, boardRoll, mobile, email, parentName, parentMobile});
       toast("Student added","success");
     }
     saveDB(DB);
@@ -4646,7 +4736,7 @@ function renderStudentAccountsSection(allStudents){
           const linked = u.studentId ? studentById(u.studentId) : (u.pendingProfile || null);
           return `
           <tr>
-            <td class="td-name">${escapeHtml(u.fullName)}</td>
+            <td class="td-name">${escapeHtml(u.fullName)}${linked && (linked.mobile||linked.email||linked.parentName) ? `<div style="font-size:11.5px;font-weight:400;color:var(--text-dim);line-height:1.5;">${linked.mobile?`📱 ${escapeHtml(linked.mobile)}`:""}${linked.email?` · ✉️ ${escapeHtml(linked.email)}`:""}${linked.parentName?`<br>👪 ${escapeHtml(linked.parentName)}${linked.parentMobile?` (${escapeHtml(linked.parentMobile)})`:""}`:""}</div>` : ""}</td>
             <td class="roll-mono">${escapeHtml(u.userId || (linked?linked.regNo:"") || "—")}</td>
             <td class="roll-mono">${escapeHtml(linked ? linked.rollNo : "—")}</td>
             <td class="roll-mono">${escapeHtml(u.username)}</td>
@@ -4777,7 +4867,7 @@ function bindUserRowActions(){
           toast(`Can't approve — Class Roll No. or Board Roll No. now collides with an existing student (${(dupeRoll||dupeBoard).name}). Edit one of them first.`,"error");
           return;
         }
-        const student = addStudent(p);
+        const student = addStudent(p, currentSemester()); // an approved new student joins the current semester
         u.studentId = student.id;
       }
       u.status = "active";
@@ -5303,6 +5393,7 @@ function downloadFile(filename, content){
 async function boot(){
   await initializeDefaultPasswords();
   await autoProvisionStudentAccounts();
+  fillSem6Faculty();
   currentUser = currentUser || loadSession();
   if(currentUser) state.view = defaultViewFor(currentUser.role);
   loadOrResetMarksForSession();
