@@ -68,6 +68,8 @@ function switchBatch(id){
    STORAGE
 --------------------------------------------------------- */
 function migrateDB(db){
+  if(!db.enrollments) db.enrollments = [];   // academic module: enrollment rounds
+  if(!db.carryPapers) db.carryPapers = [];   // academic module: carry papers
   // Bring older locally-saved databases (pre subject-code / soft-delete history) up to date.
   // Subject Management (added after subjects were a hardcoded constant): any
   // database that doesn't have a real, editable subjects list yet gets one
@@ -287,6 +289,8 @@ function mergeCloudDB(localDB, remoteDB){
     students: mergeById(localDB.students, remoteDB.students, deletedStudentIds),
     subjects: mergeById(localDB.subjects, remoteDB.subjects, deletedSubjectIds),
     sessions: mergeById(localDB.sessions, remoteDB.sessions, deletedSessionIds),
+    enrollments: mergeById(localDB.enrollments||[], remoteDB.enrollments||[], []),
+    carryPapers: mergeById(localDB.carryPapers||[], remoteDB.carryPapers||[], []),
     logs: mergeLogs(localDB.logs, remoteDB.logs),
     pendingCredentialReveal: (localDB.pendingCredentialReveal||[]).length
       ? localDB.pendingCredentialReveal
@@ -1631,6 +1635,7 @@ const NAV = [
   { id:"attendance", ic:"📋", label:"Mark Attendance", roles:["admin"] },
   { id:"students", ic:"👥", label:"Students List", roles:["admin"] },
   { id:"subjects", ic:"📚", label:"Subjects", roles:["admin"] },
+  { id:"academic", ic:"🎓", label:"Enrollment & Status", roles:["admin"] },
   { id:"registers", ic:"📗", label:"Attendance Registers", roles:["admin"] },
   { id:"history", ic:"🕘", label:"Attendance History", roles:["admin"] },
   { id:"reports", ic:"📊", label:"Reports", roles:["admin"] },
@@ -1740,7 +1745,7 @@ function headerTitle(){
   const map = {
     attendance:"📋 Mark Attendance", students:"👥 Students List", registers:"📗 Attendance Registers", history:"🕘 Attendance History",
     reports:"📊 Attendance Reports", "my-attendance":"📗 My Attendance", settings:"⚙️ Settings", profile:"🔐 Profile & Security", users:"🔑 User Management",
-    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About"
+    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status"
   };
   return map[state.view] || "📚 Subject List";
 }
@@ -1751,7 +1756,8 @@ function headerSub(){
     "my-attendance":"Your own subject-wise attendance and exports", settings:"Theme, defaults and app preferences", profile:"Account details and password",
     users:"Add, edit, deactivate and reset passwords for Admin/Teacher and Student accounts",
     logs:"Full record of who did what, and when", backup:"Export, import and reset your data",
-    about:"Class Attendance Manager — built for everyday classroom use"
+    about:"Class Attendance Manager — built for everyday classroom use",
+    academic:"Enrollment rounds, academic status, carry papers and 75% attendance check"
   };
   return map[state.view] || "";
 }
@@ -1834,6 +1840,7 @@ function renderView(){
       case "attendance": el.innerHTML = renderAttendance(); bindAttendanceEvents(); break;
       case "students": el.innerHTML = renderStudents(); bindStudentsEvents(); break;
       case "subjects": el.innerHTML = renderSubjects(); bindSubjectsEvents(); break;
+      case "academic": el.innerHTML = renderAcademic(); bindAcademicEvents(); break;
       case "registers": el.innerHTML = renderRegisters(); bindRegistersEvents(); break;
       case "history": el.innerHTML = renderHistory(); bindHistoryEvents(); break;
       case "reports": el.innerHTML = renderReportsPage(); bindReportsPageEvents(); break;
@@ -1846,10 +1853,10 @@ function renderView(){
       case "about": el.innerHTML = renderAbout(); break;
       default: el.innerHTML = "";
     }
-    if(isArchivedBatch() && ["attendance","students","subjects","registers","history","reports","my-attendance"].includes(state.view)){
+    if(isArchivedBatch() && ["attendance","students","subjects","academic","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", `<div class="note-strip">📁 <span><b>Archived session ${escapeHtml(activeBatchInfo().name)}</b> — kept separate from your current sessions.</span></div>`);
     }
-    if(["attendance","subjects","registers","history","reports","my-attendance"].includes(state.view)){
+    if(["attendance","subjects","academic","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", semSwitchHtml());
       bindSemSwitch();
     }
@@ -4128,13 +4135,14 @@ function renderMyAttendance(){
   if(!data){
     return `<div class="card empty-state" style="padding:60px 20px;"><div class="emoji">🔗</div><h3>No student record linked</h3><p>Ask your Admin/Teacher to link your account to a student record in User Management.</p></div>`;
   }
-  const { overall, perSubject } = data;
+  const { myRec, overall, perSubject } = data;
 
   // ONE layout for every screen size — renders below the existing,
   // unmodified .topbar header. Only CSS grid column counts change
   // responsively (see .subj-cards-grid in mobile-student.css); the
   // markup itself is identical on desktop and mobile.
   return `
+  ${studentAcademicCard(myRec)}
   ${renderMobileAttendanceHero(overall)}
   ${renderMobileAttentionStatus(perSubject)}
 
@@ -5292,6 +5300,10 @@ function mergeBackup(file){
   });
   (file.users||[]).forEach(f=>{
     if(!goneUsr.has(f.id) && !DB.users.some(x=>x.id===f.id || same(x.username,f.username))) DB.users.push(f);
+  });
+  ["enrollments","carryPapers"].forEach(k=>{
+    DB[k] = DB[k] || [];
+    (file[k]||[]).forEach(f=>{ if(!DB[k].some(x=>x.id===f.id)) DB[k].push({ ...f, updatedAt:now }); });
   });
   const sig = r => JSON.stringify([!!r.deleted, r.faculty, Object.entries(r.marks||{}).sort()]);
   (file.sessions||[]).forEach(f=>{
