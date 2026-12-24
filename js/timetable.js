@@ -52,69 +52,128 @@ function ttMine(s){
   const me = String(currentUser.fullName||"").toLowerCase();
   return isFaculty() && me && String(s.faculty||"").toLowerCase().includes(me);
 }
+// One distinct colour per subject (a theory paper and its lab share one colour, as on the printed routine).
+const TT_PALETTE = ["#cfe8ff","#ffe0b3","#d6f5d6","#f5d0f0","#fff3b0","#ffd0d0","#d0f0ee","#e0d4ff","#e8e8c8","#ffd9ec","#c9f0ff","#f0dcc0"];
+function ttBase(name){ return String(name||"").replace(/\s*\(Lab\)\s*$/i,"").trim(); }
+function ttColorFor(sem, slot){
+  if(slot.subjectName === "Tutorial") return "#f1f1f1";
+  const names = Array.from(new Set(ttSlots(sem).filter(x=>x.subjectName!=="Tutorial").map(x=>ttBase(x.subjectName)))).sort();
+  return TT_PALETTE[Math.max(0, names.indexOf(ttBase(slot.subjectName))) % TT_PALETTE.length];
+}
+function ttCode(s){ return s.subjectCode ? ` [${escapeHtml(String(s.subjectCode).replace(/^[A-Za-z]/,""))}]` : ""; }
+
+// The classes of one day as simple "time + class" rows (used for Today, and for each day on a phone).
+function ttListHtml(sem, day, edit, live){
+  const rows = []; let recessDone = false;
+  const nowMin = new Date().getHours()*60 + new Date().getMinutes();
+  ttBlocks(sem, day).forEach(bl=>{
+    if(bl.start >= 4 && !recessDone){ rows.push(`<div class="tt-row"><div class="tt-time">1 PM<br>– 2 PM</div><div class="tt-card tt-recess">🍽 Recess</div></div>`); recessDone = true; }
+    const t0 = TT_TIMES[bl.start][0], t1 = TT_TIMES[bl.start + bl.len - 1][1];
+    const time = `${ttFmt(t0).replace(":00","")}<br>– ${ttFmt(t1).replace(":00","")}`;
+    const now = live && nowMin >= t0 && nowMin < t1;
+    const editBtn = edit ? `<button type="button" class="btn btn-sm tt-edit" data-tt-cell="${day}|${bl.start}|${bl.len}" title="Edit">${bl.slot?"✏️":"＋"}</button>` : "";
+    if(!bl.slot) rows.push(`<div class="tt-row"><div class="tt-time">${time}</div><div class="tt-card tt-free">Free<span style="flex:1"></span>${editBtn}</div></div>`);
+    else rows.push(`<div class="tt-row"><div class="tt-time">${time}</div>
+      <div class="tt-card" style="background:${ttColorFor(sem, bl.slot)};${now?"box-shadow:0 0 0 2px #22a05a;":""}">
+        <div style="flex:1;min-width:0;">
+          <div class="tt-subj">${escapeHtml(bl.slot.subjectName)}${ttCode(bl.slot)}${now?` <span class="tt-badge">NOW</span>`:""}${ttMine(bl.slot)?` <span class="tt-badge" style="background:#6a4bd8;">YOURS</span>`:""}</div>
+          <div class="tt-meta">${bl.slot.faculty?`👨‍🏫 ${escapeHtml(bl.slot.faculty)}`:""}${bl.slot.room?` &nbsp;🏫 ${escapeHtml(bl.slot.room)}`:""}</div>
+        </div>${editBtn}</div></div>`);
+  });
+  return rows.join("");
+}
+
+// Desktop week table, laid out like the printed class routine: 2-hour classes are merged into one box.
+function ttGridHtml(sem, edit){
+  const cell = (d, bl) => {
+    const attr = edit ? `data-tt-cell="${d}|${bl.start}|${bl.len}" style="cursor:pointer;` : `style="`;
+    if(!bl.slot) return `<td colspan="${bl.len}" ${attr}" class="tt-empty">${edit?"＋":""}</td>`;
+    const tut = bl.slot.subjectName === "Tutorial";
+    return `<td colspan="${bl.len}" ${attr}background:${ttColorFor(sem, bl.slot)};">
+      <div class="tt-gsubj" ${tut?'style="font-style:italic;font-weight:400;color:#666;"':""}>${escapeHtml(bl.slot.subjectName)}${tut?"":ttCode(bl.slot)}</div>
+      ${tut?"":`<div class="tt-gmeta">${escapeHtml(bl.slot.faculty||"")}</div>`}</td>`;
+  };
+  const head = `<tr><th>Day / Time</th>${TT_PERIODS.slice(0,3).map(p=>`<th>${p[1]}</th>`).join("")}<th class="tt-recess-h">1:00 – 2:00</th>${TT_PERIODS.slice(3).map(p=>`<th>${p[1]}</th>`).join("")}</tr>`;
+  const body = TT_DAYS.map(([d,name],i)=>{
+    const blocks = ttBlocks(sem, d), before = blocks.filter(b=>b.start<=3), after = blocks.filter(b=>b.start>=4);
+    return `<tr><td class="tt-day">${name}</td>${before.map(b=>cell(d,b)).join("")}${i===0?`<td class="tt-recess-col" rowspan="${TT_DAYS.length}"><span>R E C E S S</span></td>`:""}${after.map(b=>cell(d,b)).join("")}</tr>`;
+  }).join("");
+  const room = (ttSlots(sem).find(x=>x.room)||{}).room;
+  return `<table class="tt-grid"><caption>Class Routine · ${ordinalSuffix(sem)} Semester${room?` · Room ${escapeHtml(room)}`:""}</caption><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
 
 function renderTimetable(){
   const sem = (isAdmin() ? viewSem() : currentSemester()), edit = isHod();
-  const mode = state.ttMode === "week" ? "week" : "day", slots = ttSlots(sem);
-  const todayDow = (new Date().getDay() + 6) % 7 + 1;                 // Mon=1 … Sun=7
+  const mode = state.ttMode === "week" ? "week" : "today", slots = ttSlots(sem);
+  const todayDow = (new Date().getDay() + 6) % 7 + 1;                 // Mon=1 … Sun=7, picked automatically from the date
   const day = state.ttDay || (todayDow === 7 ? 1 : todayDow);
   const todayIso = acToday(), hol = (DB.holidays||[]).find(h=>!h.deleted && h.date===todayIso);
-  const nowMin = new Date().getHours()*60 + new Date().getMinutes();
   const room = (slots.find(x=>x.room)||{}).room;
+  const empty = `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`;
 
-  /* ----- simple day view ----- */
-  const dayView = () => {
-    const rows = []; let recessDone = false;
-    ttBlocks(sem, day).forEach(bl=>{
-      if(bl.start >= 4 && !recessDone){ rows.push(`<div class="tt-row"><div class="tt-time">1:00 PM<br>– 2:00 PM</div><div class="tt-card tt-recess">🍽 Recess</div></div>`); recessDone = true; }
-      const t0 = TT_TIMES[bl.start][0], t1 = TT_TIMES[bl.start + bl.len - 1][1];
-      const time = `${ttFmt(t0).replace(":00","")}<br>– ${ttFmt(t1).replace(":00","")}`;
-      const live = day === todayDow && nowMin >= t0 && nowMin < t1;
-      const editBtn = edit ? `<button type="button" class="btn btn-sm tt-edit" data-tt-cell="${day}|${bl.start}|${bl.len}" title="Edit">✏️</button>` : "";
-      if(!bl.slot) rows.push(`<div class="tt-row"><div class="tt-time">${time}</div><div class="tt-card tt-free">Free${editBtn?`<span style="flex:1"></span>${editBtn.replace("✏️","＋")}`:""}</div></div>`);
-      else rows.push(`<div class="tt-row"><div class="tt-time">${time}</div>
-        <div class="tt-card" style="background:${ttColor(bl.slot.subjectCode||bl.slot.subjectName)};${live?"box-shadow:0 0 0 2px #22a05a;":""}">
-          <div style="flex:1;min-width:0;">
-            <div class="tt-subj">${escapeHtml(bl.slot.subjectName)}${live?` <span class="tt-badge">NOW</span>`:""}${ttMine(bl.slot)?` <span class="tt-badge" style="background:#6a4bd8;">YOURS</span>`:""}</div>
-            <div class="tt-meta">${bl.slot.faculty?`👨‍🏫 ${escapeHtml(bl.slot.faculty)}`:""}${bl.slot.room?` &nbsp;🏫 ${escapeHtml(bl.slot.room)}`:""}</div>
-          </div>${editBtn}</div></div>`);
-    });
-    return `<div class="tt-tabs">${TT_DAYS.map(([d,n])=>`<button type="button" class="tt-tab ${d===day?"active":""}" data-tt-day="${d}">${n.slice(0,3)}${d===todayDow?`<span class="tt-dot"></span>`:""}</button>`).join("")}</div>
-      <h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===day)[1]}${day===todayDow?" · Today":""}</h3>
-      ${slots.length ? rows.join("") : `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`}`;
-  };
-
-  /* ----- week table (overview) ----- */
-  const cell = (d, p) => {
-    const s = ttSlot(sem, d, p[0]);
-    if(!s) return `<td ${edit?`data-tt-cell="${d}|${p[0]}|1" style="cursor:pointer;"`:""} class="tt-empty">${edit?"＋":""}</td>`;
-    return `<td ${edit?`data-tt-cell="${d}|${p[0]}|1" style="cursor:pointer;background:${ttColor(s.subjectCode||s.subjectName)};"`:`style="background:${ttColor(s.subjectCode||s.subjectName)};"`}>
-      <div style="font-weight:600;font-size:12.5px;line-height:1.25;">${escapeHtml(s.subjectName)}</div>
-      <div style="font-size:11px;color:#555;">${escapeHtml(s.faculty||"")}${s.room?` · ${escapeHtml(s.room)}`:""}</div></td>`;
-  };
-  const weekView = () => `<div class="panel" style="overflow-x:auto;"><table class="roster tt-table" style="min-width:760px;">
-    <thead><tr><th>Day</th>${TT_PERIODS.slice(0,3).map(p=>`<th>${p[1]}</th>`).join("")}<th>🍽</th>${TT_PERIODS.slice(3).map(p=>`<th>${p[1]}</th>`).join("")}</tr></thead>
-    <tbody>${TT_DAYS.map(([d,name])=>`<tr><td class="td-name" style="white-space:nowrap;">${name}</td>${TT_PERIODS.slice(0,3).map(p=>cell(d,p)).join("")}<td style="background:var(--surface-2);font-size:10px;text-align:center;">RECESS</td>${TT_PERIODS.slice(3).map(p=>cell(d,p)).join("")}</tr>`).join("")}</tbody></table></div>`;
-
+  let main;
+  if(!slots.length) main = empty;
+  else if(mode === "today"){
+    main = todayDow === 7
+      ? `<div class="panel" style="padding:20px;text-align:center;">🌴 Sunday — no classes today.</div>`
+      : `<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===todayDow)[1]} · Today</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
+  } else {
+    main = `<div class="tt-desktop panel" style="overflow-x:auto;padding:10px;">${ttGridHtml(sem, edit)}</div>
+      <div class="tt-mobile">
+        <div class="tt-tabs">${TT_DAYS.map(([d,n])=>`<button type="button" class="tt-tab ${d===day?"active":""}" data-tt-day="${d}">${n.slice(0,3)}${d===todayDow?`<span class="tt-dot"></span>`:""}</button>`).join("")}</div>
+        <h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===day)[1]}${day===todayDow?" · Today":""}</h3>
+        <div class="tt-list">${ttListHtml(sem, day, edit, day===todayDow)}</div>
+      </div>`;
+  }
   const holidays = (DB.holidays||[]).filter(h=>!h.deleted).sort((a,b)=>a.date.localeCompare(b.date));
   return `
   <div class="section-title"><h2>🗓️ Timetable</h2></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
-    ${acChip(`${ordinalSuffix(sem)} Semester`)}${room?acChip(`Room ${room}`):""}
+    <button type="button" class="btn ${mode==="today"?"btn-gold":""}" data-tt-mode="today">📅 Today</button>
+    <button type="button" class="btn ${mode==="week"?"btn-gold":""}" data-tt-mode="week">🗓 Week</button>
+    ${acChip(`${ordinalSuffix(sem)} Sem`)}${room?acChip(`Room ${room}`):""}
     <span style="flex:1"></span>
-    <button type="button" class="btn btn-sm ${mode==="day"?"btn-gold":""}" data-tt-mode="day">Day</button>
-    <button type="button" class="btn btn-sm ${mode==="week"?"btn-gold":""}" data-tt-mode="week">Week</button>
     ${edit && !slots.length && ACTIVE_BATCH==="main" && sem===6 ? `<button type="button" class="btn btn-sm btn-primary" id="ttLoad6">📋 Load 6th Sem timetable</button>` : ""}
   </div>
   ${hol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday today: <b>${escapeHtml(hol.name)}</b></span></div>` : ""}
-  ${mode==="week" ? weekView() : dayView()}
-  ${edit ? `<p class="sub" style="text-align:left;">Tap ✏️ or ＋ to set or change a class.</p>` : ""}
+  ${main}
+  ${edit && slots.length ? `<p class="sub" style="text-align:left;">Tap a class (or ＋) to set or change it.</p>` : ""}
   <h3 style="margin:18px 0 8px;">📅 Holidays</h3>
   <div class="panel" style="padding:12px;">
     ${holidays.map(h=>`<div class="settings-row"><span class="lbl">${escapeHtml(h.name)}<small>${escapeHtml(h.date)}</small></span>${edit?`<button type="button" class="btn btn-sm btn-outline-danger" data-tt-delhol="${h.id}">🗑️</button>`:""}</div>`).join("") || `<div style="color:var(--text-dim);font-size:13px;">No holidays added.</div>`}
     ${edit ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><input type="date" class="field-input" id="ttHolDate" style="max-width:170px;"><input class="field-input" id="ttHolName" placeholder="Holiday name" style="max-width:220px;"><button type="button" class="btn btn-sm btn-primary" id="ttHolAdd">➕ Add</button></div>` : ""}
   </div>`;
 }
+
+/* ---------- Mark Attendance: pick the subject from the timetable by day and time ---------- */
+function ttSubjectNow(){
+  const sem = viewSem();
+  if(sem !== currentSemester() || !ttSlots(sem).length) return null;
+  const now = new Date(), dow = (now.getDay() + 6) % 7 + 1, m = now.getHours()*60 + now.getMinutes();
+  if(dow === 7) return null;
+  const blocks = ttBlocks(sem, dow).filter(b=>b.slot && b.slot.subjectCode);
+  const end = b => TT_TIMES[b.start + b.len - 1][1];
+  // the class running now; otherwise the one that has just ended (attendance is usually marked after class); otherwise the first of the day
+  const pick = blocks.find(b=>m >= TT_TIMES[b.start][0] && m < end(b)) || blocks.filter(b=>end(b) <= m).pop() || blocks[0];
+  return pick ? pick.slot.subjectCode : null;
+}
+// Returns true if the subject changed. Never touches a subject the user chose by hand, a record being edited, or another date.
+function applyAutoSubject(){
+  if(state.editingRecord || state.today.subjectManual || state.today.date !== acToday()) return false;
+  const code = ttSubjectNow(); if(!code || code === state.today.subjectCode) return false;
+  const sub = findSubject(code); if(!sub || !pickerSubjects().includes(sub)) return false;
+  state.today.subjectCode = code;
+  if(!state.today.facultyManual) state.today.faculty = sub.faculty || "";
+  state.today.subjectAuto = true;
+  return true;
+}
+// Every 30 s on the Attendance page: follow the timetable, but only while nobody has been marked present yet,
+// so a class that is half-marked is never switched to the next subject.
+setInterval(()=>{
+  if(typeof currentUser === "undefined" || !currentUser || state.view !== "attendance") return;
+  if(activeStudents().some(s=>state.today.marks[s.id] === "present")) return;
+  if(applyAutoSubject()){ DB.settings.lastSubjectCode = state.today.subjectCode; renderView(); toast("Subject changed as per timetable","info"); }
+}, 30000);
 
 function bindTimetableEvents(){
   const redraw = ()=>{ saveDB(DB); renderView(); };

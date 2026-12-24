@@ -1849,6 +1849,7 @@ function renderView(){
     const navEntry = NAV.find(n=>n.id===state.view);
     if(navEntry && !navEntry.roles.includes(currentUser.role)){ el.innerHTML = accessDenied(); return; }
     ensureMarksSeeded();
+    if(state.view !== "attendance") state._attVisit = false;
     switch(state.view){
       case "attendance": el.innerHTML = renderAttendance(); bindAttendanceEvents(); break;
       case "students": el.innerHTML = renderStudents(); bindStudentsEvents(); break;
@@ -1894,6 +1895,7 @@ function renderAttendance(){
   const start = (state.page-1)*state.pageSize;
   const pageItems = list.slice(start, start+state.pageSize);
   const totalPages = Math.max(1, Math.ceil(list.length/state.pageSize));
+  if(!state._attVisit){ state._attVisit = true; if(applyAutoSubject()){ DB.settings.lastSubjectCode = state.today.subjectCode; } }   // follow the timetable when the page opens
   let subj = findSubject(state.today.subjectCode);
   if(!state.editingRecord && pickerSubjects().length && !pickerSubjects().includes(subj)){
     subj = pickerSubjects()[0];
@@ -1924,6 +1926,7 @@ function renderAttendance(){
         <span class="subject-select-text">${escapeHtml(subjectLabel(subj))}</span>
         <span class="subject-select-caret" aria-hidden="true">▾</span>
       </button>
+      ${state.today.subjectAuto && !state.today.subjectManual && !state.editingRecord ? `<div style="font-size:11.5px;color:var(--text-dim);margin-top:4px;">🗓 Selected from the timetable</div>` : ""}
     </div>
     <div class="field"><label>Faculty</label><input class="field-input" id="fFaculty" value="${escapeHtml(state.today.faculty)}" placeholder="Faculty"></div>
     <button class="btn btn-purple" id="todayBtn">📅 Today</button>
@@ -2044,6 +2047,7 @@ function openSubjectPickerModal(){
     // inside it actually takes effect this time, even if a previous
     // session's faculty had been hand-edited.
     state.today.facultyManual = false;
+    state.today.subjectManual = true;     // a hand-picked subject is never replaced by the timetable
     setSubject(code);
     close();
     // Subject/Faculty are just a label attached to whatever the live
@@ -2227,10 +2231,15 @@ function buildReportText(){
   return activeReportFormat() === "detailed" ? buildDetailedReportText() : buildSimpleReportText();
 }
 function buildSimpleReportText(){
+  const stats = computeStats();
   const subj = findSubject(state.today.subjectCode);
-  const present = activeStudents().filter(s => state.today.marks[s.id] !== "absent");
+  const list = activeStudents();
+  const present = list.filter(s => state.today.marks[s.id] !== "absent");
+  const absent = list.length - present.length;
+  const pct = list.length ? parseFloat(((present.length/list.length)*100).toFixed(2)).toString() : "0";
   let txt = `📌 Subject: ${subjectLabel(subj) || ""}\n`;
   txt += `📅 Date: ${formatDate(state.today.date)}\n\n`;
+  txt += `👥 Total Students: ${list.length}\n✅ Total Present: ${present.length}\n❌ Total Absent: ${absent}\n📊 Attendance: ${pct}%\n\n`;
   txt += `✅ Present Roll Nos:\n${rollListText(present) || "None"}`;
   return txt;
 }
@@ -2253,7 +2262,7 @@ function formatDate(iso){
 
 function bindAttendanceEvents(){
   document.getElementById("fDate").onchange = e => { state.today.date = e.target.value; loadOrResetMarksForSession(); renderView(); };
-  document.getElementById("todayBtn").onclick = ()=>{ state.today.date = new Date().toISOString().slice(0,10); loadOrResetMarksForSession(); renderView(); };
+  document.getElementById("todayBtn").onclick = ()=>{ state.today.date = new Date().toISOString().slice(0,10); state.today.subjectManual = false; state._attVisit = false; loadOrResetMarksForSession(); renderView(); };
 
   document.getElementById("subjectPickerBtn").onclick = openSubjectPickerModal;
   document.getElementById("fFaculty").oninput = e => { state.today.faculty = e.target.value; state.today.facultyManual = true; };
@@ -3924,7 +3933,7 @@ function renderSettings(){
       <p class="sub" style="text-align:left;margin:0 0 10px;">Controls what Copy Report and Share on WhatsApp send by default. Can be overridden per-session from the report panel.</p>
       <div class="settings-row" style="display:block;">
         <select class="field-input" id="setReportFormat">
-          <option value="simple" ${s.reportFormat==='simple'?'selected':''}>Simple — Subject, Date, Present Roll Nos only</option>
+          <option value="simple" ${s.reportFormat==='simple'?'selected':''}>Simple — Subject, Date, totals &amp; Present Roll Nos</option>
           <option value="detailed" ${s.reportFormat==='detailed'?'selected':''}>Detailed — full stats + Present &amp; Absent Roll Nos</option>
         </select>
       </div>
