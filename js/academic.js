@@ -36,7 +36,7 @@ function enrollmentLabel(st, sem){
   return { text:"Provisional – Awaiting Enrollment", kind:"muted" };
 }
 
-/* ---------- carry papers + DER 2023 Rule 7 check (advice only; the HOD decides) ---------- */
+/* ---------- carry papers + DER 2023 Rule 7 check (advice only; the Admin decides) ---------- */
 function pendingCarry(sid, sems){
   return (DB.carryPapers||[]).filter(c => !c.deleted && c.studentId===sid && c.status!=="Cleared" && sems.includes(Number(c.semester))).length;
 }
@@ -310,7 +310,7 @@ function openAttemptModal(id){
 /* ---------- Student portal: the student's own academic status ---------- */
 function studentAcademicCard(rec){
   const batch = rec.admissionBatch || activeBatchInfo().name;
-  const enr = (DB.enrollments||[]).filter(e=>!e.deleted && e.studentId===rec.id).sort((a,b)=>a.semester-b.semester||a.round-b.round);
+  const enr = (DB.enrollments||[]).filter(e=>!e.deleted && e.studentId===rec.id && semVisible(Number(e.semester))).sort((a,b)=>a.semester-b.semester||a.round-b.round);
   const carry = (DB.carryPapers||[]).filter(c=>!c.deleted && c.studentId===rec.id);
   return `<div class="card" style="padding:14px;margin-bottom:14px;">
     <h4 style="margin:0 0 8px;">🎓 My Academic Status</h4>

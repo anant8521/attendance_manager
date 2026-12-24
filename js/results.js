@@ -5,7 +5,7 @@
 
    Board marks (DB.results) are kept apart from the institution's internal
    marks (DB.internalMarks). A result only affects carry papers and
-   enrollment eligibility once the HOD has VERIFIED it.
+   enrollment eligibility once an Admin has VERIFIED it.
 ========================================================= */
 function schemeFor(code, type){
   const sub = findSubject(code);
@@ -139,7 +139,7 @@ function rsBoardHtml(){
     <button type="button" class="btn btn-sm" id="rsExport">📗 Export</button>
   </div>
   <div class="field" style="max-width:260px;"><label>Subject</label><select class="field-input" id="rsFilter"><option value="all">All subjects</option>${codes.map(c=>`<option ${c===f?"selected":""}>${escapeHtml(c)}</option>`).join("")}</select></div>
-  <p class="sub" style="text-align:left;margin:0 0 10px;">Board results stay separate from internal marks. They change carry papers and enrollment only after the HOD verifies them.</p>
+  <p class="sub" style="text-align:left;margin:0 0 10px;">Board results stay separate from internal marks. They change carry papers and enrollment only after an Admin verifies them.</p>
   <div class="panel" style="overflow-x:auto;"><table class="roster">
     <thead><tr><th>Student</th><th>Subject</th><th>Exam</th><th>Int</th><th>Ext</th><th>Total</th><th>Result</th><th></th></tr></thead>
     <tbody>${list.map(r=>{
@@ -304,8 +304,8 @@ function openImportModal(){
 
 /* ---------- Student portal: own marks and results ---------- */
 function studentResultsCard(rec){
-  const res = (DB.results||[]).filter(r=>!r.deleted && r.verified && r.studentId===rec.id).sort((a,b)=>a.semester-b.semester||a.subjectCode.localeCompare(b.subjectCode));
-  const im = (DB.internalMarks||[]).filter(x=>x.studentId===rec.id);
+  const res = (DB.results||[]).filter(r=>!r.deleted && r.verified && r.studentId===rec.id && semVisible(Number(r.semester))).sort((a,b)=>a.semester-b.semester||a.subjectCode.localeCompare(b.subjectCode));
+  const im = (DB.internalMarks||[]).filter(x=>x.studentId===rec.id && semVisible(Number(x.semester)));
   if(!res.length && !im.length) return "";
   const bySem = {}; res.forEach(r=>(bySem[r.semester] = bySem[r.semester] || []).push(r));
   return `<div class="card" style="padding:14px;margin-bottom:14px;">

@@ -14,6 +14,7 @@ const APP_VERSION = "1.0.0";
    own 1 MB of cloud space. The original data is session id "main".
    Finished sessions are marked "archived": same app, kept apart.
 --------------------------------------------------------- */
+const SEM_DATA_VIEWS = ["attendance","students","subjects","academic","results","timetable","registers","history","reports","my-attendance"];
 const BATCH_REG_KEY = "esh_batches_v1";
 const ACTIVE_BATCH_KEY = "esh_active_batch";
 function loadBatchRegistry(){
@@ -155,7 +156,10 @@ function migrateDB(db){
   // be searched by role, per the redesigned User Management page.
   (db.users||[]).forEach(u=>{
     if(u.role === "admin" && !u.designation) u.designation = u.id === "u1" ? "Admin" : "Lecturer";
-    if(u.role === "admin" && u.designation === "Teacher") u.designation = "Lecturer";
+    // Only four designations remain: older values are mapped (an old HOD keeps full access as Admin).
+    if(u.role === "admin" && u.designation === "HOD") u.designation = "Admin";
+    // (literal list on purpose: migrateDB runs while the app is still loading, before the constants below exist)
+    if(u.role === "admin" && !["Admin","Lecturer","Lab Assistant","Lab Instructor"].includes(u.designation)) u.designation = "Lecturer";
     // Staff sign in by email; anyone without an email keeps signing in by username (special "username" type).
     if(u.role === "admin" && !u.loginType) u.loginType = (u.email && u.email.trim()) ? "email" : "username";
   });
@@ -295,6 +299,7 @@ function mergeCloudDB(localDB, remoteDB){
     sessions: mergeById(localDB.sessions, remoteDB.sessions, deletedSessionIds),
     enrollments: mergeById(localDB.enrollments||[], remoteDB.enrollments||[], []),
     carryPapers: mergeById(localDB.carryPapers||[], remoteDB.carryPapers||[], []),
+    semFolders: mergeSemFolders(localDB.semFolders, remoteDB.semFolders),
     results: mergeById(localDB.results||[], remoteDB.results||[], []),
     internalMarks: mergeById(localDB.internalMarks||[], remoteDB.internalMarks||[], []),
     timetable: mergeById(localDB.timetable||[], remoteDB.timetable||[], []),
@@ -330,7 +335,7 @@ let DB = loadDB();
    immediately, with no reload.
 --------------------------------------------------------- */
 function allSubjects(){ return DB.subjects || []; }
-function activeSubjectsList(){ return allSubjects().filter(s => s.status === "Active"); }
+function activeSubjectsList(){ return allSubjects().filter(s => s.status === "Active" && semVisible(semOf(s))); }
 function findSubject(code){ return allSubjects().find(s => s.code === code) || null; }
 function subjectLabel(s){ return s ? `${s.code} – ${s.name}` : ""; }
 function subjectHasSessions(code){ return DB.sessions.some(s => !s.deleted && s.subjectCode === code); }
@@ -338,7 +343,7 @@ function subjectHasSessions(code){ return DB.sessions.some(s => !s.deleted && s.
 // breakdowns): every Active subject, plus any Archived one that still has
 // real attendance history — so archiving a subject never hides past data.
 function subjectsWithHistory(){
-  return allSubjects().filter(s => s.status === "Active" || subjectHasSessions(s.code));
+  return allSubjects().filter(s => (s.status === "Active" || subjectHasSessions(s.code)) && semVisible(semOf(s)));
 }
 
 /* ---------------------------------------------------------
@@ -377,15 +382,39 @@ function firstSem(){ return Number(DB.settings.firstSemester) || 5; }
 function semSplit(){ return currentSemester() > firstSem(); }
 function semOf(sub){ return Number(sub && sub.semester) || firstSem(); }
 function semOfCode(code){ return semOf(findSubject(code)); }
+/* ---------------------------------------------------------
+   SEMESTER FOLDERS — every session has six semester folders (1st–6th).
+   A folder is "active" (usable), "frozen" (finished: hidden EVERYWHERE until
+   an Admin unfreezes it) or not created yet (the next folder is created
+   automatically when the one before it is frozen). Nothing is ever deleted.
+--------------------------------------------------------- */
+function ensureSemFolders(db){
+  if(db.semFolders) return db.semFolders;
+  // First time: everything below the running semester is frozen, the running one is open.
+  const first = Number(db.settings && db.settings.firstSemester) || 5;
+  const act = (db.subjects||[]).filter(x=>x.status === "Active").map(x=>Number(x.semester) || first);
+  const cur = act.length ? Math.max(...act) : (Number(db.settings && db.settings.baseSemester) || first);
+  db.semFolders = {};
+  for(let n = 1; n <= Math.min(cur, 6); n++) db.semFolders[n] = { status: n < cur ? "frozen" : "active", updatedAt: 0 };
+  return db.semFolders;
+}
+function semFolders(){ return ensureSemFolders(DB); }
+function semVisible(n){ const f = semFolders()[n]; return !!f && f.status === "active"; }
+function visibleSems(){ return [1,2,3,4,5,6].filter(semVisible); }
+function anySemesterOpen(){ return visibleSems().length > 0; }
+function mergeSemFolders(a, b){
+  const out = {};
+  for(let n = 1; n <= 6; n++){
+    const x = a && a[n], y = b && b[n];
+    if(x && y) out[n] = (y.updatedAt||0) > (x.updatedAt||0) ? y : x; else if(x || y) out[n] = x || y;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 function currentSemester(){
-  const list = activeSubjectsList();
-  return list.length ? Math.max(...list.map(semOf)) : (Number(DB.settings.baseSemester) || firstSem());
+  const v = visibleSems();
+  return v.length ? v[v.length - 1] : (Number(DB.settings.baseSemester) || firstSem());
 }
-function semestersWithData(){
-  const set = new Set(subjectsWithHistory().map(semOf));
-  set.add(currentSemester());
-  return Array.from(set).sort((a,b)=>b-a);
-}
+function semestersWithData(){ return visibleSems().slice().reverse(); }
 function sessionsOfSemester(sem){ return DB.sessions.filter(s => !s.deleted && semOfCode(s.subjectCode) === sem); }
 function semesterSelectHtml(id, selected){
   const sems = semestersWithData();
@@ -416,7 +445,7 @@ function startNextSemester(n){
   addLog(`${ordinalSuffix(n)} Semester started — older subjects archived, all records kept`);
 }
 // The semester whose records are on screen (the 5th Sem / 6th Sem switch).
-function viewSem(){ return state.viewSem || currentSemester(); }
+function viewSem(){ return state.viewSem && semVisible(state.viewSem) ? state.viewSem : currentSemester(); }
 function inView(r){ return semOfCode(r.subjectCode) === viewSem(); }
 function pickerSubjects(){
   const sem = viewSem();
@@ -425,27 +454,14 @@ function pickerSubjects(){
   return allSubjects().filter(x => semOf(x) === sem && (sem < currentSemester() || x.status === "Active") && mine(x));
 }
 function semSwitchHtml(){
-  const cur = currentSemester();
-  const sems = new Set(semestersWithData()); sems.add(cur);
-  if(isAdmin() && cur < 6) sems.add(cur + 1);   // Admin can start the next semester
-  const all = Array.from(sems).sort((x,y)=>x-y);
+  const all = visibleSems();            // frozen semesters are never listed
   if(all.length < 2) return "";
   return `<div style="display:flex;gap:8px;margin-bottom:14px;">${all.map(n=>
     `<button type="button" class="btn ${n===viewSem()?'btn-gold':''}" data-sem="${n}" aria-pressed="${n===viewSem()}" style="flex:1;justify-content:center;">${ordinalSuffix(n)} Sem</button>`).join("")}</div>`;
 }
 function bindSemSwitch(){
-  document.querySelectorAll("[data-sem]").forEach(btn => btn.onclick = async ()=>{
-    const sem = Number(btn.dataset.sem);
-    if(sem > currentSemester()){
-      const ok = await confirmModal({ title:`Start ${ordinalSuffix(sem)} Semester?`,
-        message:`Earlier semester subjects will be archived. All their records are kept. A backup file downloads first. Cloud storage used by this session: about ${dataSizePct()}% of 1 MB.`,
-        confirmText:"Start" });
-      if(!ok) return;
-      downloadFile(`backup-before-${sem}-sem-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(DB, null, 2));
-      startNextSemester(sem);
-      toast(`${ordinalSuffix(sem)} Semester started`,"success");
-    }
-    state.viewSem = sem;
+  document.querySelectorAll("[data-sem]").forEach(btn => btn.onclick = ()=>{
+    state.viewSem = Number(btn.dataset.sem);
     state.editingRecord = null; state.registerSubject = null; state.page = 1;
     state.histFilter.subjectCode = "";
     loadOrResetMarksForSession();
@@ -713,16 +729,16 @@ function isAdmin(){ return currentUser && currentUser.role === "admin"; }
 /* Staff (faculty) sign in with their EMAIL. A person with no email gets the special
    "username" login type, and signs in with that username instead. Students keep
    signing in with their registration number. */
-const STAFF_DESIGNATIONS = ["Lecturer","Lab Assistant","Lab Instructor","Guest Instructor","HOD","Admin"];
-const FACULTY_DESIGNATIONS = ["Lecturer","Lab Assistant","Lab Instructor","Guest Instructor"];
+const STAFF_DESIGNATIONS = ["Admin","Lecturer","Lab Assistant","Lab Instructor"];
+const FACULTY_DESIGNATIONS = ["Lecturer","Lab Assistant","Lab Instructor"];
 function staffLoginType(u){ return u.loginType || ((u.email && u.email.trim()) ? "email" : "username"); }
 function staffLoginId(u){ return staffLoginType(u) === "username" ? u.username : (u.email || u.username); }
 function findStaffByLogin(id){
   const v = String(id||"").trim().toLowerCase(); if(!v) return null;
   return DB.users.find(u => u.role === "admin" && String(staffLoginId(u)||"").toLowerCase() === v) || null;
 }
-// Staff are all role "admin"; the designation says what they are: Admin, HOD or Teacher.
-function isHod(){ return isAdmin() && ["Admin","HOD"].includes(currentUser.designation || "Admin"); }
+// Staff are all role "admin"; the designation says what they are: Admin, Lecturer, Lab Assistant or Lab Instructor.
+function isHod(){ return isAdmin() && (currentUser.designation || "Admin") === "Admin"; }   // "Admin" = full department control
 function isFaculty(){ return isAdmin() && !isHod(); }
 function myStudentRecord(){
   return currentUser && currentUser.studentId ? DB.students.find(s=>s.id===currentUser.studentId) : null;
@@ -1016,7 +1032,7 @@ function renderLogin(){
         <div class="field">
           <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">${portal==='student'?'Registration Number':'Email'}${reqStar()}</label>
           <input class="field-input" id="loginName" placeholder="${portal==='student'?'Enter Registration No.':'Enter your Email'}" autocomplete="${portal==='student'?'username':'email'}" />
-          ${portal==='student'?'':`<p class="sub" style="text-align:left;margin:6px 0 0;font-size:12px;">No email on your account? Use the username your HOD gave you.</p>`}
+          ${portal==='student'?'':`<p class="sub" style="text-align:left;margin:6px 0 0;font-size:12px;">No email on your account? Use the username your Admin gave you.</p>`}
         </div>
         <div class="field">
           <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">Password${reqStar()}</label>
@@ -1304,10 +1320,9 @@ function openAdminRegistrationModal(){
   backdrop.innerHTML = `
     <div class="modal" style="max-width:440px;max-height:90vh;overflow:auto;">
       <h3>👨‍🏫 Faculty Registration</h3>
-      <p class="sub">Submit your details — the Primary Admin or HOD must approve your account before you can sign in.</p>
+      <p class="sub">Submit your details — an Admin must approve your account before you can sign in.</p>
       <div id="arError"></div>
       <div class="field"><label>Full Name${reqStar()}</label><input class="field-input" id="arName"></div>
-      <div class="field"><label>Faculty ID${reqStar()}</label><input class="field-input" id="arFacultyId" autocomplete="off"></div>
       <div class="field"><label>Designation${reqStar()}</label><select class="field-input" id="arDesignation">${FACULTY_DESIGNATIONS.map(d=>`<option>${d}</option>`).join("")}</select></div>
       <div class="field" id="arEmailWrap"><label>Email${reqStar()} <small style="font-weight:400;">(you will sign in with it)</small></label><input class="field-input" id="arEmail" type="email" autocomplete="email"></div>
       <label class="remember-row"><input type="checkbox" id="arNoEmail"/> I don't have an email — use a username instead</label>
@@ -1335,13 +1350,12 @@ function openAdminRegistrationModal(){
   backdrop.querySelector("#arSubmit").onclick = async ()=>{
     const showErr = (msg)=>{ document.getElementById("arError").innerHTML = `<div class="login-error">⚠️ ${escapeHtml(msg)}</div>`; };
     const useUsername = noEmail.checked;
-    const need = [{id:"arName", label:"Full Name"}, {id:"arFacultyId", label:"Faculty ID"},
+    const need = [{id:"arName", label:"Full Name"},
       useUsername ? {id:"arUsername", label:"Username"} : {id:"arEmail", label:"Email"},
       {id:"arPassword", label:"Password"}, {id:"arConfirm", label:"Confirm Password"}];
     const missing = validateRequired(need);
     if(missing.length){ showErr(`Please fill in: ${missing.join(", ")}.`); return; }
     const name = document.getElementById("arName").value.trim();
-    const facultyId = document.getElementById("arFacultyId").value.trim();
     const designation = document.getElementById("arDesignation").value;
     const email = useUsername ? "" : document.getElementById("arEmail").value.trim();
     const mobile = cleanMobile(document.getElementById("arMobile").value);
@@ -1351,11 +1365,10 @@ function openAdminRegistrationModal(){
     if(mobile && !isValidMobile(mobile)){ showErr("Mobile number must be 10 digits."); return; }
     if(DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase())){ showErr(useUsername ? "That username is already taken." : "That email is already registered."); return; }
     if(email && DB.users.find(u=>u.email && u.email.toLowerCase()===email.toLowerCase())){ showErr("That email is already registered."); return; }
-    if(DB.users.find(u=>u.facultyId && u.facultyId.toLowerCase()===facultyId.toLowerCase())){ showErr("That Faculty ID is already registered."); return; }
     const pwErr = validateNewPassword(pw, confirm);
     if(pwErr){ showErr(pwErr); return; }
     const user = {
-      id:"u"+Date.now(), fullName:name, username, loginType: useUsername ? "username" : "email", facultyId,
+      id:"u"+Date.now(), fullName:name, username, loginType: useUsername ? "username" : "email",
       role:"admin", designation, status:"pending",
       userId:"", email, mobile, branch:"", semester:"", section:"", subject:"", studentId:null,
       lastLogin:null, createdAt:new Date().toISOString(), sessionVersion:0
@@ -1363,7 +1376,7 @@ function openAdminRegistrationModal(){
     await setUserPassword(user, pw, false);
     DB.users.push(user);
     saveDB(DB);
-    addLog(`Faculty registration submitted: ${name} (${facultyId}) — pending approval`);
+    addLog(`Faculty registration submitted: ${name} (${designation}) — pending approval`);
     toast("Registration submitted! Waiting for approval.","success");
     backdrop.remove();
   };
@@ -1673,6 +1686,7 @@ const NAV = [
   { id:"attendance", ic:"📋", label:"Mark Attendance", roles:["admin"] },
   { id:"students", ic:"👥", label:"Students List", roles:["admin"] },
   { id:"subjects", ic:"📚", label:"Subjects", roles:["admin"] },
+  { id:"semfolders", ic:"🗂️", label:"Semester Folders", roles:["admin"], hodOnly:true },
   { id:"academic", ic:"🎓", label:"Enrollment & Status", roles:["admin"], hodOnly:true },
   { id:"results", ic:"📝", label:"Results & Marks", roles:["admin"] },
   { id:"timetable", ic:"🗓️", label:"Timetable", roles:["admin","student"] },
@@ -1785,7 +1799,7 @@ function headerTitle(){
   const map = {
     attendance:"📋 Mark Attendance", students:"👥 Students List", registers:"📗 Attendance Registers", history:"🕘 Attendance History",
     reports:"📊 Attendance Reports", "my-attendance":"📗 My Attendance", settings:"⚙️ Settings", profile:"🔐 Profile & Security", users:"🔑 User Management",
-    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status", results:"📝 Results & Marks", timetable:"🗓️ Timetable"
+    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status", results:"📝 Results & Marks", timetable:"🗓️ Timetable", semfolders:"🗂️ Semester Folders"
   };
   return map[state.view] || "📚 Subject List";
 }
@@ -1799,7 +1813,8 @@ function headerSub(){
     about:"Class Management Portal — attendance, enrollment, results and timetable",
     academic:"Enrollment rounds, academic status, carry papers and 75% attendance check",
     results:"Internal marks, board results, verification and import",
-    timetable:"Weekly class timetable, rooms and holidays"
+    timetable:"Weekly class timetable, rooms and holidays",
+    semfolders:"Freeze finished semesters and open the next one"
   };
   return map[state.view] || "";
 }
@@ -1879,12 +1894,19 @@ function renderView(){
     if(navEntry && !navEntry.roles.includes(currentUser.role)){ el.innerHTML = accessDenied(); return; }
     ensureMarksSeeded();
     if(state.view !== "attendance") state._attVisit = false;
-    switch(state.view){
+    if(!anySemesterOpen() && SEM_DATA_VIEWS.includes(state.view)){
+      el.innerHTML = noSemesterHtml();
+      const g = document.getElementById("goSemFolders"); if(g) g.onclick = ()=> navigateTo("semfolders");
+    }
+    else switch(state.view){
+      case "semfolders":
+        if(!isHod()){ el.innerHTML = `<div class="panel" style="padding:24px;text-align:center;">🔒 Only an Admin can open Semester Folders.</div>`; break; }
+        el.innerHTML = renderSemFolders(); bindSemFolders(); break;
       case "attendance": el.innerHTML = renderAttendance(); bindAttendanceEvents(); break;
       case "students": el.innerHTML = renderStudents(); bindStudentsEvents(); break;
       case "subjects": el.innerHTML = renderSubjects(); bindSubjectsEvents(); break;
       case "academic":
-        if(!isHod()){ el.innerHTML = `<div class="panel" style="padding:24px;text-align:center;">🔒 Only the HOD / Admin can open Enrollment & Status.</div>`; break; }
+        if(!isHod()){ el.innerHTML = `<div class="panel" style="padding:24px;text-align:center;">🔒 Only an Admin can open Enrollment & Status.</div>`; break; }
         el.innerHTML = renderAcademic(); bindAcademicEvents(); break;
       case "results": el.innerHTML = renderResults(); bindResultsEvents(); break;
       case "timetable": el.innerHTML = renderTimetable(); bindTimetableEvents(); break;
@@ -2967,13 +2989,11 @@ function renderStudents(){
 // own roster. The current semester stays on the right.
 function renderSemSide(){
   const cur = currentSemester();
-  const prev = [];
-  for(let n = cur - 1; n >= firstSem(); n--) prev.push(n);
+  const prev = visibleSems().filter(n => n < cur).reverse();      // frozen semesters never appear here
   return `<aside class="sem-side" aria-label="Previous semesters">
     <div class="sem-side-title">📁 Previous Semesters</div>
     ${prev.map(n=>`<button type="button" class="sem-side-btn ${n===viewSem()?'active':''}" data-sem="${n}" aria-pressed="${n===viewSem()}">${ordinalSuffix(n)} Sem<small>${DB.students.filter(x=>inSemRoster(x,n)).length} students</small></button>`).join("")
       || `<div class="sem-side-empty">None yet</div>`}
-    ${isAdmin() && cur < 6 ? `<button type="button" class="sem-side-btn sem-side-start" data-sem="${cur+1}" title="Start ${ordinalSuffix(cur+1)} semester">➕ ${ordinalSuffix(cur+1)} Sem<small>start</small></button>` : ""}
   </aside>`;
 }
 function semViewStripHtml(){
@@ -3982,10 +4002,10 @@ function renderSettings(){
       <button class="btn btn-sm" id="howToCloud">📖 How to connect Firebase</button>`}
     </div>
     ${renderSessionsCard()}
-    <div class="card settings-card"><h4>🏛️ HOD & Teacher access</h4>
+    <div class="card settings-card"><h4>🛡️ Admin & Faculty access</h4>
       <div class="settings-row"><span class="lbl">Teachers mark only their own subjects<small>Matches the teacher's name with the subject's faculty</small></span>
         <label class="switch"><input type="checkbox" id="facultyOnlyToggle" ${DB.settings.facultyOnlyAssigned?"checked":""}><span class="slider"></span></label></div>
-      <p class="sub" style="text-align:left;margin:8px 0 0;">Set a user's designation to <b>HOD</b> in User Management. HOD and Admin can open Enrollment & Status, verify results and edit the timetable. Teachers can enter internal marks and see the timetable.</p>
+      <p class="sub" style="text-align:left;margin:8px 0 0;">Admins can open Enrollment & Status, verify results and edit the timetable. Lecturers, Lab Assistants and Lab Instructors can enter internal marks and see the timetable. Set the designation in User Management.</p>
     </div>
     <div class="card settings-card">
       <h4>⚠️ Danger Zone</h4>
@@ -4078,6 +4098,7 @@ function createBatch(name, sem, copyStaff){
     settings: { theme:DB.settings.theme, accent:DB.settings.accent, defaultSubjectCode:"", lastSubjectCode:"", autoSave:true,
                 fontSize:DB.settings.fontSize||"normal", reportFormat:DB.settings.reportFormat||"simple", firstSemester:sem, baseSemester:sem }
   });
+  ensureSemFolders(fresh);
   if(!staff.length) fresh.users = [{ id:"u1", fullName:"Admin", username:"admin", role:"admin", designation:"Admin", userId:"", email:"", mobile:"",
     branch:"", semester:"", section:"", subject:"", status:"active", studentId:null, lastLogin:null, createdAt:new Date().toISOString(),
     sessionVersion:0, needsPasswordInit:true, forceChangePassword:true, isSeedDefault:true }];
@@ -4127,7 +4148,6 @@ function renderProfile(){
       <h4>👤 Account Details</h4>
       <div class="settings-row"><span class="lbl">Full Name</span><span>${escapeHtml(u.fullName)}</span></div>
       <div class="settings-row"><span class="lbl">${u.role==='admin' ? (staffLoginType(u)==='username' ? 'Username (sign-in)' : 'Email (sign-in)') : 'Username'}</span><span class="roll-mono">${escapeHtml(u.role==='admin' ? staffLoginId(u) : u.username)}</span></div>
-      ${u.facultyId ? `<div class="settings-row"><span class="lbl">Faculty ID</span><span class="roll-mono">${escapeHtml(u.facultyId)}</span></div>` : ""}
       ${u.role==='admin' ? `<div class="settings-row"><span class="lbl">Designation</span><span>${escapeHtml(u.designation||"Lecturer")}</span></div>` : ""}
       <div class="settings-row"><span class="lbl">Role</span><span>${u.role==='admin'?'👨‍🏫 Faculty':'🎓 Student'}</span></div>
       ${u.userId ? `<div class="settings-row"><span class="lbl">User ID / Roll No.</span><span class="roll-mono">${escapeHtml(u.userId)}</span></div>`:""}
@@ -4846,7 +4866,7 @@ function statusPill(status){
 function renderAdminAccountsSection(allAdmins){
   let list = allAdmins;
   const q = state.adminUserSearch.trim().toLowerCase();
-  if(q) list = list.filter(u => u.fullName.toLowerCase().includes(q) || String(staffLoginId(u)||"").toLowerCase().includes(q) || (u.facultyId||"").toLowerCase().includes(q) || (u.designation||"").toLowerCase().includes(q));
+  if(q) list = list.filter(u => u.fullName.toLowerCase().includes(q) || String(staffLoginId(u)||"").toLowerCase().includes(q) || (u.designation||"").toLowerCase().includes(q));
   if(state.adminUserStatusFilter !== "all") list = list.filter(u => u.status === state.adminUserStatusFilter);
   const totalAdmins = allAdmins.filter(u=>u.designation==="Admin").length;
   const totalTeachers = allAdmins.filter(u=>u.designation!=="Admin").length;
@@ -4864,7 +4884,7 @@ function renderAdminAccountsSection(allAdmins){
   ${pendingCount ? `<div class="note-strip">🔔 <span><b>${pendingCount}</b> Admin/Teacher registration${pendingCount===1?"":"s"} waiting for approval${isPrimary?" — filter by <b>Pending</b> below.":". Only the Primary Admin can review these."}</span></div>` : ""}
   <div class="panel">
     <div class="panel-toolbar">
-      <div class="search-input"><span class="ic">🔍</span><input id="adminUserSearch" placeholder="Search name, Faculty ID, email, designation..." value="${escapeHtml(state.adminUserSearch)}"></div>
+      <div class="search-input"><span class="ic">🔍</span><input id="adminUserSearch" placeholder="Search name, email, designation..." value="${escapeHtml(state.adminUserSearch)}"></div>
       <select class="field-input" id="adminUserStatusFilter" style="max-width:160px;">
         <option value="all" ${state.adminUserStatusFilter==='all'?'selected':''}>All statuses</option>
         <option value="pending" ${state.adminUserStatusFilter==='pending'?'selected':''}>Pending${pendingCount?` (${pendingCount})`:""}</option>
@@ -4874,13 +4894,12 @@ function renderAdminAccountsSection(allAdmins){
       </select>
     </div>
     <table class="roster">
-      <thead><tr><th>Name</th><th>Faculty ID</th><th>Designation</th><th>Login</th><th>Status</th><th>Last Login</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Designation</th><th>Login</th><th>Status</th><th>Last Login</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(u=>`
           <tr>
             <td class="td-name">${escapeHtml(u.fullName)}${u.id===currentUser.id?' <span class="pill unmarked" style="padding:2px 8px;">you</span>':''}${u.id==='u1'?' <span class="pill unmarked" style="padding:2px 8px;">primary</span>':''}</td>
-            <td class="roll-mono">${escapeHtml(u.facultyId||"—")}</td>
-            <td>${u.designation==='Admin'?'🛡️ Admin':u.designation==='HOD'?'🏛️ HOD':'👨‍🏫 '+escapeHtml(u.designation||'Lecturer')}</td>
+            <td>${u.designation==='Admin'?'🛡️ Admin':'👨‍🏫 '+escapeHtml(u.designation||'Lecturer')}</td>
             <td style="font-size:12.5px;">${staffLoginType(u)==='username' ? `👤 ${escapeHtml(u.username)} <span class="pill unmarked" style="padding:1px 7px;">username</span>` : escapeHtml(u.email)}${u.mobile?`<div style="color:var(--text-faint);">📱 ${escapeHtml(u.mobile)}</div>`:""}</td>
             <td>${statusPill(u.status)}</td>
             <td style="font-size:12px;color:var(--text-faint);">${u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "Never"}</td>
@@ -4898,7 +4917,7 @@ function renderAdminAccountsSection(allAdmins){
                 `}
               </div>
             </td>
-          </tr>`).join("") || `<tr><td colspan="7"><div class="empty-state"><div class="emoji">🔎</div>No Admin/Teacher accounts match.</div></td></tr>`}
+          </tr>`).join("") || `<tr><td colspan="6"><div class="empty-state"><div class="emoji">🔎</div>No Admin/Teacher accounts match.</div></td></tr>`}
       </tbody>
     </table>
   </div>`;
@@ -4930,7 +4949,7 @@ function bindUserRowActions(){
   document.querySelectorAll("[data-approve-user]").forEach(b=>{
     b.onclick = async ()=>{
       const u = DB.users.find(x=>x.id===b.dataset.approveUser);
-      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only the Primary Admin or HOD can approve Admin/Teacher registrations","error"); return; }
+      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only an Admin can approve Admin/Teacher registrations","error"); return; }
       const ok = await confirmModal({title:"Approve this registration?", message:`${u.fullName} will be able to sign in immediately.`, confirmText:"Approve"});
       if(!ok) return;
       if(u.role==="student" && u.pendingProfile){
@@ -4954,7 +4973,7 @@ function bindUserRowActions(){
   document.querySelectorAll("[data-reject-user]").forEach(b=>{
     b.onclick = async ()=>{
       const u = DB.users.find(x=>x.id===b.dataset.rejectUser);
-      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only the Primary Admin or HOD can reject Admin/Teacher registrations","error"); return; }
+      if(u.role==="admin" && currentUser.id!=="u1" && !isHod()){ toast("Only an Admin can reject Admin/Teacher registrations","error"); return; }
       const ok = await confirmModal({title:"Reject this registration?", message:`${u.fullName} will not be able to sign in. The request stays on record as Rejected.`, confirmText:"Reject", danger:true});
       if(!ok) return;
       u.status = "rejected";
@@ -5131,7 +5150,6 @@ function openUserModal(editId, presetRole){
       <div id="umError"></div>
       <div class="field"><label>Full Name${reqStar()}</label><input class="field-input" id="umName" value="${editing?escapeHtml(editing.fullName):""}"></div>
       <div class="field" id="umUserIdWrap"><label>Registration No.${reqStar()}</label><input class="field-input" id="umUserId" value="${editing?escapeHtml(editing.userId||""):""}"></div>
-      <div class="field" id="umFacultyIdWrap"><label>Faculty ID${editing?"":reqStar()}</label><input class="field-input" id="umFacultyId" autocomplete="off" value="${editing?escapeHtml(editing.facultyId||""):""}"></div>
       <div class="field" id="umDesignationWrap"><label>Designation</label>
         <select class="field-input" id="umDesignation">
           ${STAFF_DESIGNATIONS.map(d=>`<option ${(editing?.designation||"Lecturer")===d?'selected':''}>${d}</option>`).join("")}
@@ -5165,7 +5183,7 @@ function openUserModal(editId, presetRole){
           ${activeStuds.map(s=>`<option value="${s.id}" ${editing?.studentId===s.id?'selected':''}>${escapeHtml(s.name)} — ${escapeHtml(s.rollNo)}</option>`).join("")}
         </select>
       </div>
-      <div class="field" id="umBranchWrap"><label id="umBranchLabel">Branch</label><input class="field-input" id="umBranch" value="${editing?escapeHtml(editing.branch||""):""}"></div>
+      <div class="field" id="umBranchWrap"><label>Branch</label><input class="field-input" id="umBranch" value="${editing?escapeHtml(editing.branch||""):""}"></div>
       <div class="field" id="umSemesterWrap"><label>Semester</label><input class="field-input" id="umSemester" value="${editing?escapeHtml(editing.semester||""):""}"></div>
       <div class="field" id="umSectionWrap"><label>Section</label><input class="field-input" id="umSection" value="${editing?escapeHtml(editing.section||""):""}"></div>
       <div class="field"><label>Status</label>
@@ -5187,7 +5205,7 @@ function openUserModal(editId, presetRole){
   const semesterWrap = backdrop.querySelector("#umSemesterWrap");
   const sectionWrap = backdrop.querySelector("#umSectionWrap");
   const designationWrap = backdrop.querySelector("#umDesignationWrap");
-  const facIdWrap = backdrop.querySelector("#umFacultyIdWrap"), loginTypeWrap = backdrop.querySelector("#umLoginTypeWrap");
+  const loginTypeWrap = backdrop.querySelector("#umLoginTypeWrap");
   const emailWrap = backdrop.querySelector("#umEmailWrap"), usernameWrap = backdrop.querySelector("#umUsernameWrap");
   // Shows only the fields relevant to the account type being created/edited —
   // Registration No./Student link/Branch/Semester/Section for Students,
@@ -5200,8 +5218,7 @@ function openUserModal(editId, presetRole){
     semesterWrap.style.display = admin ? "none" : "";
     sectionWrap.style.display = admin ? "none" : "";
     designationWrap.style.display = admin ? "" : "none";
-    facIdWrap.style.display = admin ? "" : "none";
-    backdrop.querySelector("#umBranchLabel").textContent = admin ? "Department" : "Branch";
+    branchWrap.style.display = admin ? "none" : "";
     const lt = backdrop.querySelector("#umLoginType");
     if(loginTypeWrap) loginTypeWrap.style.display = admin ? "" : "none";
     const byUsername = admin && lt && lt.value === "username";
@@ -5245,7 +5262,6 @@ function openUserModal(editId, presetRole){
     const requiredFields = [{id:"umName", label:"Full Name"}];
     if(!finalIsAdmin) requiredFields.push({id:"umUsername", label:"Username"}, {id:"umUserId", label:"Registration No."});
     else{
-      if(!editing) requiredFields.push({id:"umFacultyId", label:"Faculty ID"});
       if(canSeePrimaryContact) requiredFields.push(loginType === "email" ? {id:"umEmail", label:"Email"} : {id:"umUsername", label:"Username"});
     }
     if(!editing) requiredFields.push({id:"umPassword", label:"Password"}, {id:"umConfirm", label:"Confirm Password"});
@@ -5264,8 +5280,6 @@ function openUserModal(editId, presetRole){
     if(!finalIsAdmin || loginType === "username"){ if(!username){ showErr("Please enter a username."); return; } }
     if(DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase() && u.id!==editId)){ showErr(loginType==="username" || !finalIsAdmin ? "That username is already taken." : "That email is already registered."); return; }
     if(email && DB.users.find(u=>u.email && u.email.toLowerCase()===email.toLowerCase() && u.id!==editId && u.role==="admin") && finalIsAdmin){ showErr("That email is already registered."); return; }
-    const facultyId = finalIsAdmin ? val("umFacultyId") : "";
-    if(facultyId && DB.users.find(u=>u.facultyId && u.facultyId.toLowerCase()===facultyId.toLowerCase() && u.id!==editId)){ showErr("That Faculty ID is already used."); return; }
     if(!editing){
       const pw = document.getElementById("umPassword").value, confirm = document.getElementById("umConfirm").value;
       const pwErr = validateNewPassword(pw, confirm);
@@ -5277,13 +5291,13 @@ function openUserModal(editId, presetRole){
       email, mobile, role: finalRole,
       designation: finalIsAdmin ? val("umDesignation") : undefined,
       studentId: finalIsAdmin ? null : (val("umStudentLink") || null),
-      branch: val("umBranch"),
+      branch: finalIsAdmin ? (editing?.branch || "") : val("umBranch"),
       semester: finalIsAdmin ? (editing?.semester || "") : val("umSemester"),
       section: finalIsAdmin ? (editing?.section || "") : val("umSection"),
       subject: editing?.subject || "",
       status: val("umStatus")
     };
-    if(finalIsAdmin){ fields.loginType = loginType; fields.facultyId = facultyId || editing?.facultyId || ""; }
+    if(finalIsAdmin){ fields.loginType = loginType; }
     if(editing){
       Object.assign(editing, fields);
       if(!finalIsAdmin) delete editing.designation;

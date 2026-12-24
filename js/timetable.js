@@ -1,6 +1,6 @@
 /* =========================================================
    TIMETABLE — weekly timetable per semester, with rooms and holidays.
-   HOD / Admin edit; Teachers and Students view (read-only).
+   Admin edits; Teachers and Students view (read-only).
 ========================================================= */
 const TT_DAYS = [[1,"Monday"],[2,"Tuesday"],[3,"Wednesday"],[4,"Thursday"],[5,"Friday"],[6,"Saturday"]];
 const TT_PERIODS = [[1,"10:00–11:00"],[2,"11:00–12:00"],[3,"12:00–1:00"],[4,"2:00–3:00"],[5,"3:00–4:00"],[6,"4:00–5:00"]];
@@ -48,6 +48,9 @@ function ttBlocks(sem, day){
   }
   return blocks;
 }
+const TT_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+// One date format everywhere on this page: "Friday, 25 Dec" (never "Today" / "Tomorrow" inside the text).
+function ttDateLabel(d){ return `${TT_DAYS[ttDow(d)-1] ? TT_DAYS[ttDow(d)-1][1] : "Sunday"}, ${d.getDate()} ${TT_MONTHS[d.getMonth()]}`; }
 function ttIso(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
 function ttDow(d){ return (d.getDay() + 6) % 7 + 1; }                  // Mon=1 … Sun=7
 function ttHoliday(d){ return (DB.holidays||[]).find(h=>!h.deleted && h.date === ttIso(d)); }
@@ -64,7 +67,7 @@ function ttNextClass(sem, slot, endMin){
 }
 function ttNextLabel(n){
   const t0 = TT_TIMES[n.block.start][0], t1 = TT_TIMES[n.block.start + n.block.len - 1][1];
-  return `${n.date.toLocaleDateString([], {weekday:"long", day:"numeric", month:"short"})} · ${ttFmt(t0).replace(":00","")} – ${ttFmt(t1).replace(":00","")}`;
+  return `${ttDateLabel(n.date)} · ${ttFmt(t0).replace(":00","")} – ${ttFmt(t1).replace(":00","")}`;
 }
 function ttMine(s){
   const me = String(currentUser.fullName||"").toLowerCase();
@@ -128,7 +131,8 @@ function renderTimetable(){
   const day = state.ttDay || (todayDow === 7 ? 1 : todayDow);
   const nowD = new Date(), tomD = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() + 1), tomDow = ttDow(tomD);
   const hol = ttHoliday(nowD), tomHol = ttHoliday(tomD);
-  const niceDate = d => d.toLocaleDateString([], {day:"numeric", month:"short"});
+  const weekStart = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - (todayDow === 7 ? -1 : todayDow - 1));   // Monday of this week (next Monday on a Sunday)
+  const dateOfDay = d => new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + d - 1);
   const room = (slots.find(x=>x.room)||{}).room;
   const empty = `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`;
 
@@ -136,17 +140,17 @@ function renderTimetable(){
   if(!slots.length) main = empty;
   else if(mode === "today"){
     main = todayDow === 7
-      ? `<div class="panel" style="padding:20px;text-align:center;">🌴 Sunday — no classes today.</div>`
-      : `<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===todayDow)[1]} · Today · ${niceDate(nowD)}</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
+      ? `<h3 style="margin:4px 0 10px;">${ttDateLabel(nowD)}</h3><div class="panel" style="padding:20px;text-align:center;">🌴 No classes on Sunday.</div>`
+      : `${hol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday: <b>${escapeHtml(hol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${ttDateLabel(nowD)}</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
   } else if(mode === "tomorrow"){
     main = tomDow === 7
-      ? `<div class="panel" style="padding:20px;text-align:center;">🌴 Tomorrow is Sunday — no classes.</div>`
-      : `${tomHol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday tomorrow: <b>${escapeHtml(tomHol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===tomDow)[1]} · Tomorrow · ${niceDate(tomD)}</h3><div class="tt-list">${ttListHtml(sem, tomDow, edit, false)}</div>`;
+      ? `<h3 style="margin:4px 0 10px;">${ttDateLabel(tomD)}</h3><div class="panel" style="padding:20px;text-align:center;">🌴 No classes on Sunday.</div>`
+      : `${tomHol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday: <b>${escapeHtml(tomHol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${ttDateLabel(tomD)}</h3><div class="tt-list">${ttListHtml(sem, tomDow, edit, false)}</div>`;
   } else {
     main = `<div class="tt-desktop panel" style="overflow-x:auto;padding:10px;">${ttGridHtml(sem, edit)}</div>
       <div class="tt-mobile">
         <div class="tt-tabs">${TT_DAYS.map(([d,n])=>`<button type="button" class="tt-tab ${d===day?"active":""}" data-tt-day="${d}">${n.slice(0,3)}${d===todayDow?`<span class="tt-dot"></span>`:""}</button>`).join("")}</div>
-        <h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===day)[1]}${day===todayDow?" · Today":""}</h3>
+        <h3 style="margin:4px 0 10px;">${ttDateLabel(dateOfDay(day))}</h3>
         <div class="tt-list">${ttListHtml(sem, day, edit, day===todayDow)}</div>
       </div>`;
   }
@@ -161,7 +165,6 @@ function renderTimetable(){
     <span style="flex:1"></span>
     ${edit && !slots.length && ACTIVE_BATCH==="main" && sem===6 ? `<button type="button" class="btn btn-sm btn-primary" id="ttLoad6">📋 Load 6th Sem timetable</button>` : ""}
   </div>
-  ${hol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday today: <b>${escapeHtml(hol.name)}</b></span></div>` : ""}
   ${main}
   ${edit && slots.length ? `<p class="sub" style="text-align:left;">Tap a class (or ＋) to set or change it.</p>` : ""}
   <h3 style="margin:18px 0 8px;">📅 Holidays</h3>
