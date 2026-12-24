@@ -48,6 +48,24 @@ function ttBlocks(sem, day){
   }
   return blocks;
 }
+function ttIso(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
+function ttDow(d){ return (d.getDay() + 6) % 7 + 1; }                  // Mon=1 … Sun=7
+function ttHoliday(d){ return (DB.holidays||[]).find(h=>!h.deleted && h.date === ttIso(d)); }
+// The next time this same subject is taught after the running class (skips Sundays and holidays).
+function ttNextClass(sem, slot, endMin){
+  const now = new Date();
+  for(let add = 0; add <= 21; add++){
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + add), dow = ttDow(d);
+    if(dow === 7 || ttHoliday(d)) continue;
+    const hit = ttBlocks(sem, dow).find(b=>b.slot && b.slot.subjectName === slot.subjectName && (add > 0 || TT_TIMES[b.start][0] >= endMin));
+    if(hit) return { date:d, block:hit };
+  }
+  return null;
+}
+function ttNextLabel(n){
+  const t0 = TT_TIMES[n.block.start][0], t1 = TT_TIMES[n.block.start + n.block.len - 1][1];
+  return `${n.date.toLocaleDateString([], {weekday:"long", day:"numeric", month:"short"})} · ${ttFmt(t0).replace(":00","")} – ${ttFmt(t1).replace(":00","")}`;
+}
 function ttMine(s){
   const me = String(currentUser.fullName||"").toLowerCase();
   return isFaculty() && me && String(s.faculty||"").toLowerCase().includes(me);
@@ -77,7 +95,8 @@ function ttListHtml(sem, day, edit, live){
       <div class="tt-card" style="background:${ttColorFor(sem, bl.slot)};${now?"box-shadow:0 0 0 2px #22a05a;":""}">
         <div style="flex:1;min-width:0;">
           <div class="tt-subj">${escapeHtml(bl.slot.subjectName)}${ttCode(bl.slot)}${now?` <span class="tt-badge">NOW</span>`:""}${ttMine(bl.slot)?` <span class="tt-badge" style="background:#6a4bd8;">YOURS</span>`:""}</div>
-          <div class="tt-meta">${bl.slot.faculty?`👨‍🏫 ${escapeHtml(bl.slot.faculty)}`:""}${bl.slot.room?` &nbsp;🏫 ${escapeHtml(bl.slot.room)}`:""}</div>
+          <div class="tt-meta">${bl.slot.faculty?`👨‍🏫 ${escapeHtml(bl.slot.faculty)}`:""}</div>
+          ${now && bl.slot.subjectCode ? (()=>{ const n = ttNextClass(sem, bl.slot, t1); return n ? `<div class="tt-next">⏭ Next class: <b>${escapeHtml(ttNextLabel(n))}</b></div>` : ""; })() : ""}
         </div>${editBtn}</div></div>`);
   });
   return rows.join("");
@@ -104,10 +123,12 @@ function ttGridHtml(sem, edit){
 
 function renderTimetable(){
   const sem = (isAdmin() ? viewSem() : currentSemester()), edit = isHod();
-  const mode = state.ttMode === "week" ? "week" : "today", slots = ttSlots(sem);
+  const mode = ["week","tomorrow"].includes(state.ttMode) ? state.ttMode : "today", slots = ttSlots(sem);
   const todayDow = (new Date().getDay() + 6) % 7 + 1;                 // Mon=1 … Sun=7, picked automatically from the date
   const day = state.ttDay || (todayDow === 7 ? 1 : todayDow);
-  const todayIso = acToday(), hol = (DB.holidays||[]).find(h=>!h.deleted && h.date===todayIso);
+  const nowD = new Date(), tomD = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() + 1), tomDow = ttDow(tomD);
+  const hol = ttHoliday(nowD), tomHol = ttHoliday(tomD);
+  const niceDate = d => d.toLocaleDateString([], {day:"numeric", month:"short"});
   const room = (slots.find(x=>x.room)||{}).room;
   const empty = `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`;
 
@@ -116,7 +137,11 @@ function renderTimetable(){
   else if(mode === "today"){
     main = todayDow === 7
       ? `<div class="panel" style="padding:20px;text-align:center;">🌴 Sunday — no classes today.</div>`
-      : `<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===todayDow)[1]} · Today</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
+      : `<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===todayDow)[1]} · Today · ${niceDate(nowD)}</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
+  } else if(mode === "tomorrow"){
+    main = tomDow === 7
+      ? `<div class="panel" style="padding:20px;text-align:center;">🌴 Tomorrow is Sunday — no classes.</div>`
+      : `${tomHol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday tomorrow: <b>${escapeHtml(tomHol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${TT_DAYS.find(d=>d[0]===tomDow)[1]} · Tomorrow · ${niceDate(tomD)}</h3><div class="tt-list">${ttListHtml(sem, tomDow, edit, false)}</div>`;
   } else {
     main = `<div class="tt-desktop panel" style="overflow-x:auto;padding:10px;">${ttGridHtml(sem, edit)}</div>
       <div class="tt-mobile">
@@ -130,8 +155,9 @@ function renderTimetable(){
   <div class="section-title"><h2>🗓️ Timetable</h2></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
     <button type="button" class="btn ${mode==="today"?"btn-gold":""}" data-tt-mode="today">📅 Today</button>
+    <button type="button" class="btn ${mode==="tomorrow"?"btn-gold":""}" data-tt-mode="tomorrow">➡️ Tomorrow</button>
     <button type="button" class="btn ${mode==="week"?"btn-gold":""}" data-tt-mode="week">🗓 Week</button>
-    ${acChip(`${ordinalSuffix(sem)} Sem`)}${room?acChip(`Room ${room}`):""}
+    ${acChip(`${ordinalSuffix(sem)} Sem`)}${room?acChip(`🏫 Room ${room}`):""}${edit && slots.length ? `<button type="button" class="btn btn-sm" id="ttRoomEdit" title="Change room">✏️ Room</button>` : ""}
     <span style="flex:1"></span>
     ${edit && !slots.length && ACTIVE_BATCH==="main" && sem===6 ? `<button type="button" class="btn btn-sm btn-primary" id="ttLoad6">📋 Load 6th Sem timetable</button>` : ""}
   </div>
@@ -179,6 +205,13 @@ function bindTimetableEvents(){
   const redraw = ()=>{ saveDB(DB); renderView(); };
   document.querySelectorAll("[data-tt-mode]").forEach(b=> b.onclick = ()=>{ state.ttMode = b.dataset.ttMode; renderView(); });
   document.querySelectorAll("[data-tt-day]").forEach(b=> b.onclick = ()=>{ state.ttDay = Number(b.dataset.ttDay); renderView(); });
+  const re = document.getElementById("ttRoomEdit");
+  if(re) re.onclick = async ()=>{
+    const sem = viewSem(), r = await textModal({ title:"Room number", label:"Room for this timetable (e.g. F-09)", value:(ttSlots(sem).find(x=>x.room)||{}).room || "" });
+    if(!r) return;
+    ttSlots(sem).forEach(x=>{ x.room = r.value; x.updatedAt = Date.now(); });
+    addLog(`Timetable room set: ${r.value}`); redraw();
+  };
   const l6 = document.getElementById("ttLoad6");
   if(l6) l6.onclick = ()=>{ ttLoadSem6(); addLog("6th Sem timetable loaded"); toast("Timetable loaded","success"); redraw(); };
   document.querySelectorAll("[data-tt-cell]").forEach(td=> td.onclick = ()=>{
@@ -187,7 +220,6 @@ function bindTimetableEvents(){
     const m = acModal(`<h3>${dayName} · ${TT_PERIODS.find(p=>p[0]===period)[1]}</h3>
       <div class="field"><label>Class</label><select class="field-input" id="ttSub"><option value="">— empty —</option><option value="__tutorial" ${cur&&cur.subjectName==="Tutorial"?"selected":""}>Tutorial</option>${subs.map(x=>`<option value="${escapeHtml(x.code)}" ${cur&&cur.subjectCode===x.code?"selected":""}>${escapeHtml(x.code)} — ${escapeHtml(x.name)}</option>`).join("")}</select></div>
       <div class="field"><label>Teacher</label><input class="field-input" id="ttFac" value="${escapeHtml(cur?cur.faculty:"")}"></div>
-      <div class="field"><label>Room</label><input class="field-input" id="ttRoom" value="${escapeHtml(cur?cur.room:(ttSlots(sem)[0]||{}).room||"")}"></div>
       ${len===1 && period<TT_PERIODS.length && period!==3 ? `<label class="remember-row"><input type="checkbox" id="ttNext"> Also fill the next period (for 2-hour labs)</label>` : ""}
       ${len>1 ? `<p class="sub" style="text-align:left;">This change applies to all ${len} periods of this class.</p>` : ""}
       <div class="actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="ttSave">Save</button></div>`);
@@ -197,7 +229,7 @@ function bindTimetableEvents(){
       const targets = len > 1 ? Array.from({length:len},(_,i)=>period+i) : nextOn ? [period, period+1] : [period];
       targets.forEach(p=>{
         if(!v) ttClear(sem, day, p);
-        else { const s = findSubject(v); ttPut(sem, day, p, { subjectCode: v==="__tutorial"?"":v, subjectName: v==="__tutorial"?"Tutorial":s.name, faculty:m.querySelector("#ttFac").value.trim(), room:m.querySelector("#ttRoom").value.trim() }); }
+        else { const s = findSubject(v); ttPut(sem, day, p, { subjectCode: v==="__tutorial"?"":v, subjectName: v==="__tutorial"?"Tutorial":s.name, faculty:m.querySelector("#ttFac").value.trim(), room:(cur&&cur.room) || (ttSlots(sem)[0]||{}).room || "" }); }
       });
       addLog(`Timetable updated: ${ordinalSuffix(sem)} Sem ${dayName}`); m.remove(); redraw();
     };

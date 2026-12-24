@@ -688,3 +688,4 @@ table.register-table thead th{position:sticky;top:0;background:var(--surface-2);
 .tt-desktop{display:block;}
 .tt-mobile{display:none;}
 @media (max-width:720px){ .tt-desktop{display:none;} .tt-mobile{display:block;} }
+.tt-next{margin-top:6px;font-size:12.5px;color:#14532d;background:rgba(255,255,255,.55);border-radius:8px;padding:4px 8px;display:inline-block;}

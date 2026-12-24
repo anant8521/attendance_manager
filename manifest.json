@@ -1,7 +1,7 @@
 {
-  "name": "Class Attendance Manager",
-  "short_name": "Attendance",
-  "description": "Offline-first attendance manager for your class — mark attendance, generate WhatsApp-ready reports, and manage students.",
+  "name": "Class Management Portal",
+  "short_name": "Class Portal",
+  "description": "Class management for your department — attendance, enrollment, results, timetable and students.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

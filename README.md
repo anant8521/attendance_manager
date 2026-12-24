@@ -1,4 +1,4 @@
-# Class Attendance Manager
+# Class Management Portal
 
 A mobile-first, installable, offline-first attendance manager for a classroom or department, built to replace manual roll-calling with one-tap marking, live stats, and WhatsApp-ready reports.
 

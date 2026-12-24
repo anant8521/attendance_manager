@@ -1,5 +1,5 @@
 /* ============================================================
-   Class Attendance Manager — app.js
+   Class Management Portal — app.js
    Single-file application core (works fully offline via localStorage).
    Organized in sections: STORAGE · AUTH · STATE · RENDER · ACTIONS · INIT
    Cloud sync hook points are marked with  // [FIREBASE HOOK]
@@ -154,7 +154,10 @@ function migrateDB(db){
   // the Admin/Teacher tab can show "Total Admins" vs "Total Teachers" and
   // be searched by role, per the redesigned User Management page.
   (db.users||[]).forEach(u=>{
-    if(u.role === "admin" && !u.designation) u.designation = u.id === "u1" ? "Admin" : "Teacher";
+    if(u.role === "admin" && !u.designation) u.designation = u.id === "u1" ? "Admin" : "Lecturer";
+    if(u.role === "admin" && u.designation === "Teacher") u.designation = "Lecturer";
+    // Staff sign in by email; anyone without an email keeps signing in by username (special "username" type).
+    if(u.role === "admin" && !u.loginType) u.loginType = (u.email && u.email.trim()) ? "email" : "username";
   });
   return db;
 }
@@ -671,8 +674,12 @@ async function refreshAuthDataFromCloud(){
 }
 async function attemptLogin(username, password, remember, expectedRole){
   await refreshAuthDataFromCloud();
-  const user = DB.users.find(u=>u.username.toLowerCase() === username.trim().toLowerCase());
-  if(!user) return { ok:false, error:"Incorrect username or password." };
+  const idv = username.trim().toLowerCase();
+  const user = expectedRole === "admin" ? findStaffByLogin(idv) : DB.users.find(u=>u.username.toLowerCase() === idv);
+  if(!user){
+    const stu = expectedRole === "admin" && DB.users.find(u=>u.role === "student" && u.username.toLowerCase() === idv);
+    return { ok:false, error: stu ? "That's a Student account — use the Student Login tab." : (expectedRole === "admin" ? "Incorrect email or password." : "Incorrect username or password.") };
+  }
   if(expectedRole && user.role !== expectedRole){
     return { ok:false, error: expectedRole==="student"
       ? "That's an Admin/Teacher account — use the Admin/Teacher Login tab."
@@ -682,7 +689,7 @@ async function attemptLogin(username, password, remember, expectedRole){
   if(user.status === "rejected") return { ok:false, error:"Your registration was not approved. Contact your Admin/Teacher." };
   if(user.status !== "active") return { ok:false, error:"This account has been deactivated. Contact your Admin/Teacher." };
   const valid = await verifyPassword(user, password);
-  if(!valid) return { ok:false, error:"Incorrect username or password." };
+  if(!valid) return { ok:false, error: expectedRole === "admin" ? "Incorrect email or password." : "Incorrect username or password." };
   user.lastLogin = new Date().toISOString();
   user.updatedAt = Date.now();
   saveDB(DB);
@@ -703,6 +710,17 @@ function doLogout(){
   render();
 }
 function isAdmin(){ return currentUser && currentUser.role === "admin"; }
+/* Staff (faculty) sign in with their EMAIL. A person with no email gets the special
+   "username" login type, and signs in with that username instead. Students keep
+   signing in with their registration number. */
+const STAFF_DESIGNATIONS = ["Lecturer","Lab Assistant","Lab Instructor","Guest Instructor","HOD","Admin"];
+const FACULTY_DESIGNATIONS = ["Lecturer","Lab Assistant","Lab Instructor","Guest Instructor"];
+function staffLoginType(u){ return u.loginType || ((u.email && u.email.trim()) ? "email" : "username"); }
+function staffLoginId(u){ return staffLoginType(u) === "username" ? u.username : (u.email || u.username); }
+function findStaffByLogin(id){
+  const v = String(id||"").trim().toLowerCase(); if(!v) return null;
+  return DB.users.find(u => u.role === "admin" && String(staffLoginId(u)||"").toLowerCase() === v) || null;
+}
 // Staff are all role "admin"; the designation says what they are: Admin, HOD or Teacher.
 function isHod(){ return isAdmin() && ["Admin","HOD"].includes(currentUser.designation || "Admin"); }
 function isFaculty(){ return isAdmin() && !isHod(); }
@@ -985,7 +1003,7 @@ function renderLogin(){
           <p class="login-org">Government Polytechnic Munger</p>
           <p class="login-org-sub">Department of Electrical Engineering</p>
         </div>
-        <h2>Attendance Management System</h2>
+        <h2>Class Management Portal</h2>
         <p class="sub">Sign to Continue</p>
         ${sessionPickerHtml()}
 
@@ -996,8 +1014,9 @@ function renderLogin(){
 
         <div id="loginError"></div>
         <div class="field">
-          <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">${portal==='student'?'Registration Number':'Username'}${reqStar()}</label>
-          <input class="field-input" id="loginName" placeholder="${portal==='student'?'Enter Registration No.':'Enter Username'}" autocomplete="username" />
+          <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">${portal==='student'?'Registration Number':'Email'}${reqStar()}</label>
+          <input class="field-input" id="loginName" placeholder="${portal==='student'?'Enter Registration No.':'Enter your Email'}" autocomplete="${portal==='student'?'username':'email'}" />
+          ${portal==='student'?'':`<p class="sub" style="text-align:left;margin:6px 0 0;font-size:12px;">No email on your account? Use the username your HOD gave you.</p>`}
         </div>
         <div class="field">
           <label style="display:block;font-size:12.5px;font-weight:600;color:var(--text-dim);margin-bottom:6px;text-align:left;">Password${reqStar()}</label>
@@ -1127,7 +1146,7 @@ function bindLoginEvents(){
     const remember = document.getElementById("rememberMe").checked;
     const btn = document.getElementById("loginBtn");
     const missing = validateRequired([
-      {id:"loginName", label: portal==="student" ? "Registration Number" : "Username"},
+      {id:"loginName", label: portal==="student" ? "Registration Number" : "Email"},
       {id:"loginPass", label:"Password"}
     ]);
     if(missing.length){ showLoginError(`Please fill in: ${missing.join(", ")}.`); return; }
@@ -1284,13 +1303,16 @@ function openAdminRegistrationModal(){
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
     <div class="modal" style="max-width:440px;max-height:90vh;overflow:auto;">
-      <h3>👨‍🏫 Admin Registration</h3>
-      <p class="sub">Submit your details — only the Primary Admin can approve your account before you can sign in.</p>
+      <h3>👨‍🏫 Faculty Registration</h3>
+      <p class="sub">Submit your details — the Primary Admin or HOD must approve your account before you can sign in.</p>
       <div id="arError"></div>
       <div class="field"><label>Full Name${reqStar()}</label><input class="field-input" id="arName"></div>
-      <div class="field"><label>Username${reqStar()}</label><input class="field-input" id="arUsername" autocomplete="off"></div>
-      <div class="field"><label>Email${reqStar()}</label><input class="field-input" id="arEmail" type="email"></div>
-      <div class="field"><label>Mobile Number${reqStar()}</label><input class="field-input" id="arMobile"></div>
+      <div class="field"><label>Faculty ID${reqStar()}</label><input class="field-input" id="arFacultyId" autocomplete="off"></div>
+      <div class="field"><label>Designation${reqStar()}</label><select class="field-input" id="arDesignation">${FACULTY_DESIGNATIONS.map(d=>`<option>${d}</option>`).join("")}</select></div>
+      <div class="field" id="arEmailWrap"><label>Email${reqStar()} <small style="font-weight:400;">(you will sign in with it)</small></label><input class="field-input" id="arEmail" type="email" autocomplete="email"></div>
+      <label class="remember-row"><input type="checkbox" id="arNoEmail"/> I don't have an email — use a username instead</label>
+      <div class="field" id="arUsernameWrap" style="display:none;"><label>Username${reqStar()}</label><input class="field-input" id="arUsername" autocomplete="off"></div>
+      <div class="field"><label>Mobile Number (optional)</label><input class="field-input" id="arMobile" type="tel" inputmode="numeric"></div>
       <div class="field"><label>Password${reqStar()}</label><div class="password-field"><input class="field-input" id="arPassword" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" id="arPasswordToggle" aria-label="Show password">👁️</button></div></div>
       <div class="field"><label>Confirm Password${reqStar()}</label><div class="password-field"><input class="field-input" id="arConfirm" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" id="arConfirmToggle" aria-label="Show password">👁️</button></div></div>
       <div id="arStrength" class="strength-meter"></div>
@@ -1300,6 +1322,11 @@ function openAdminRegistrationModal(){
       </div>
     </div>`;
   document.body.appendChild(backdrop);
+  const noEmail = backdrop.querySelector("#arNoEmail");
+  noEmail.onchange = ()=>{
+    backdrop.querySelector("#arEmailWrap").style.display = noEmail.checked ? "none" : "";
+    backdrop.querySelector("#arUsernameWrap").style.display = noEmail.checked ? "" : "none";
+  };
   backdrop.querySelector("#arPassword").oninput = e=> renderStrengthMeter("arStrength", e.target.value);
   wirePasswordToggle("arPassword", "arPasswordToggle");
   wirePasswordToggle("arConfirm", "arConfirmToggle");
@@ -1307,35 +1334,37 @@ function openAdminRegistrationModal(){
   backdrop.addEventListener("click", e=>{ if(e.target===backdrop) backdrop.remove(); });
   backdrop.querySelector("#arSubmit").onclick = async ()=>{
     const showErr = (msg)=>{ document.getElementById("arError").innerHTML = `<div class="login-error">⚠️ ${escapeHtml(msg)}</div>`; };
-    const missing = validateRequired([
-      {id:"arName", label:"Full Name"}, {id:"arUsername", label:"Username"},
-      {id:"arEmail", label:"Email"}, {id:"arMobile", label:"Mobile Number"},
-      {id:"arPassword", label:"Password"}, {id:"arConfirm", label:"Confirm Password"}
-    ]);
+    const useUsername = noEmail.checked;
+    const need = [{id:"arName", label:"Full Name"}, {id:"arFacultyId", label:"Faculty ID"},
+      useUsername ? {id:"arUsername", label:"Username"} : {id:"arEmail", label:"Email"},
+      {id:"arPassword", label:"Password"}, {id:"arConfirm", label:"Confirm Password"}];
+    const missing = validateRequired(need);
     if(missing.length){ showErr(`Please fill in: ${missing.join(", ")}.`); return; }
     const name = document.getElementById("arName").value.trim();
-    const username = document.getElementById("arUsername").value.trim();
-    const email = document.getElementById("arEmail").value.trim();
-    const mobile = document.getElementById("arMobile").value.trim();
+    const facultyId = document.getElementById("arFacultyId").value.trim();
+    const designation = document.getElementById("arDesignation").value;
+    const email = useUsername ? "" : document.getElementById("arEmail").value.trim();
+    const mobile = cleanMobile(document.getElementById("arMobile").value);
+    const username = useUsername ? document.getElementById("arUsername").value.trim() : email.toLowerCase();
     const pw = document.getElementById("arPassword").value, confirm = document.getElementById("arConfirm").value;
-    const dupeUser = DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase());
-    if(dupeUser){ showErr("That username is already taken."); return; }
-    const dupeEmail = DB.users.find(u=>u.email && u.email.toLowerCase()===email.toLowerCase());
-    if(dupeEmail){ showErr("That email is already registered."); return; }
-    const dupeMobile = DB.users.find(u=>u.mobile && u.mobile===mobile);
-    if(dupeMobile){ showErr("That mobile number is already registered."); return; }
+    if(!useUsername && !isValidEmail(email)){ showErr("Please enter a valid Email address."); return; }
+    if(mobile && !isValidMobile(mobile)){ showErr("Mobile number must be 10 digits."); return; }
+    if(DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase())){ showErr(useUsername ? "That username is already taken." : "That email is already registered."); return; }
+    if(email && DB.users.find(u=>u.email && u.email.toLowerCase()===email.toLowerCase())){ showErr("That email is already registered."); return; }
+    if(DB.users.find(u=>u.facultyId && u.facultyId.toLowerCase()===facultyId.toLowerCase())){ showErr("That Faculty ID is already registered."); return; }
     const pwErr = validateNewPassword(pw, confirm);
     if(pwErr){ showErr(pwErr); return; }
     const user = {
-      id:"u"+Date.now(), fullName:name, username, role:"admin", designation:"Teacher", status:"pending",
+      id:"u"+Date.now(), fullName:name, username, loginType: useUsername ? "username" : "email", facultyId,
+      role:"admin", designation, status:"pending",
       userId:"", email, mobile, branch:"", semester:"", section:"", subject:"", studentId:null,
       lastLogin:null, createdAt:new Date().toISOString(), sessionVersion:0
     };
     await setUserPassword(user, pw, false);
     DB.users.push(user);
     saveDB(DB);
-    addLog(`Admin registration submitted: ${name} (${username}) — pending Primary Admin approval`);
-    toast("Registration submitted! Waiting for Primary Admin approval.","success");
+    addLog(`Faculty registration submitted: ${name} (${facultyId}) — pending approval`);
+    toast("Registration submitted! Waiting for approval.","success");
     backdrop.remove();
   };
 }
@@ -1384,16 +1413,16 @@ function openForgotPasswordModal(prefillUsername){
     if(otpTimer) clearInterval(otpTimer);
     modal.innerHTML = `
       <h3>🔑 Forgot Password</h3>
-      <p class="sub" style="text-align:left;">Password reset by OTP is available for Admin/Teacher accounts. Enter the username to continue.</p>
+      <p class="sub" style="text-align:left;">Password reset by OTP is available for Admin/Teacher accounts. Enter your email to continue.</p>
       <div id="fpError"></div>
-      <div class="field"><label>Admin Username</label><input class="field-input" id="fpUsername" autocomplete="username" value="${escapeHtml(prefillUsername||"")}"></div>
+      <div class="field"><label>Email (or username)</label><input class="field-input" id="fpUsername" autocomplete="username" value="${escapeHtml(prefillUsername||"")}"></div>
       <div class="actions"><button class="btn" id="fpCancel">Cancel</button><button class="btn btn-primary" id="fpNext">Continue</button></div>`;
     modal.querySelector("#fpCancel").onclick = close;
     const goNext = ()=>{
       const uname = document.getElementById("fpUsername").value.trim();
-      if(!uname){ err("Enter a username."); return; }
-      const user = DB.users.find(u=>u.username.toLowerCase()===uname.toLowerCase());
-      if(!user){ err("No account found with that username."); return; }
+      if(!uname){ err("Enter your email."); return; }
+      const user = findStaffByLogin(uname) || DB.users.find(u=>u.username.toLowerCase()===uname.toLowerCase());
+      if(!user){ err("No account found with that email."); return; }
       if(user.status !== "active"){ err("This account has been deactivated. Contact another Admin/Teacher."); return; }
       if(user.role !== "admin"){ stepStudentBlocked(); return; }
       ctx.user = user;
@@ -1675,7 +1704,7 @@ function renderShell(){
         <div class="brand-icon">👥</div>
         <div>
           <div class="brand-title">G P Munger<br><span class="brand-sub">Electrical Engineering</span></div>
-          <div class="brand-sub">Attendance Manager</div>
+          <div class="brand-sub">Class Management Portal</div>
         </div>
       </div>
       <nav class="nav-group">
@@ -1767,7 +1796,7 @@ function headerSub(){
     "my-attendance":"Your own subject-wise attendance and exports", settings:"Theme, defaults and app preferences", profile:"Account details and password",
     users:"Add, edit, deactivate and reset passwords for Admin/Teacher and Student accounts",
     logs:"Full record of who did what, and when", backup:"Export, import and reset your data",
-    about:"Class Attendance Manager — built for everyday classroom use",
+    about:"Class Management Portal — attendance, enrollment, results and timetable",
     academic:"Enrollment rounds, academic status, carry papers and 75% attendance check",
     results:"Internal marks, board results, verification and import",
     timetable:"Weekly class timetable, rooms and holidays"
@@ -4097,8 +4126,10 @@ function renderProfile(){
     <div class="card settings-card">
       <h4>👤 Account Details</h4>
       <div class="settings-row"><span class="lbl">Full Name</span><span>${escapeHtml(u.fullName)}</span></div>
-      <div class="settings-row"><span class="lbl">Username</span><span class="roll-mono">${escapeHtml(u.username)}</span></div>
-      <div class="settings-row"><span class="lbl">Role</span><span>${u.role==='admin'?'👨‍🏫 Admin/Teacher':'🎓 Student'}</span></div>
+      <div class="settings-row"><span class="lbl">${u.role==='admin' ? (staffLoginType(u)==='username' ? 'Username (sign-in)' : 'Email (sign-in)') : 'Username'}</span><span class="roll-mono">${escapeHtml(u.role==='admin' ? staffLoginId(u) : u.username)}</span></div>
+      ${u.facultyId ? `<div class="settings-row"><span class="lbl">Faculty ID</span><span class="roll-mono">${escapeHtml(u.facultyId)}</span></div>` : ""}
+      ${u.role==='admin' ? `<div class="settings-row"><span class="lbl">Designation</span><span>${escapeHtml(u.designation||"Lecturer")}</span></div>` : ""}
+      <div class="settings-row"><span class="lbl">Role</span><span>${u.role==='admin'?'👨‍🏫 Faculty':'🎓 Student'}</span></div>
       ${u.userId ? `<div class="settings-row"><span class="lbl">User ID / Roll No.</span><span class="roll-mono">${escapeHtml(u.userId)}</span></div>`:""}
       ${myRec ? `<div class="settings-row"><span class="lbl">Linked Student Record</span><span>${escapeHtml(myRec.name)} — ${escapeHtml(myRec.rollNo)}</span></div>`:""}
       <div class="settings-row"><span class="lbl">Branch / Semester / Section</span><span>${escapeHtml(u.branch||"—")} ${escapeHtml(u.semester||"")} ${escapeHtml(u.section||"")}</span></div>
@@ -4815,7 +4846,7 @@ function statusPill(status){
 function renderAdminAccountsSection(allAdmins){
   let list = allAdmins;
   const q = state.adminUserSearch.trim().toLowerCase();
-  if(q) list = list.filter(u => u.fullName.toLowerCase().includes(q) || u.username.toLowerCase().includes(q) || (u.designation||"").toLowerCase().includes(q));
+  if(q) list = list.filter(u => u.fullName.toLowerCase().includes(q) || String(staffLoginId(u)||"").toLowerCase().includes(q) || (u.facultyId||"").toLowerCase().includes(q) || (u.designation||"").toLowerCase().includes(q));
   if(state.adminUserStatusFilter !== "all") list = list.filter(u => u.status === state.adminUserStatusFilter);
   const totalAdmins = allAdmins.filter(u=>u.designation==="Admin").length;
   const totalTeachers = allAdmins.filter(u=>u.designation!=="Admin").length;
@@ -4833,7 +4864,7 @@ function renderAdminAccountsSection(allAdmins){
   ${pendingCount ? `<div class="note-strip">🔔 <span><b>${pendingCount}</b> Admin/Teacher registration${pendingCount===1?"":"s"} waiting for approval${isPrimary?" — filter by <b>Pending</b> below.":". Only the Primary Admin can review these."}</span></div>` : ""}
   <div class="panel">
     <div class="panel-toolbar">
-      <div class="search-input"><span class="ic">🔍</span><input id="adminUserSearch" placeholder="Search name, username, role..." value="${escapeHtml(state.adminUserSearch)}"></div>
+      <div class="search-input"><span class="ic">🔍</span><input id="adminUserSearch" placeholder="Search name, Faculty ID, email, designation..." value="${escapeHtml(state.adminUserSearch)}"></div>
       <select class="field-input" id="adminUserStatusFilter" style="max-width:160px;">
         <option value="all" ${state.adminUserStatusFilter==='all'?'selected':''}>All statuses</option>
         <option value="pending" ${state.adminUserStatusFilter==='pending'?'selected':''}>Pending${pendingCount?` (${pendingCount})`:""}</option>
@@ -4843,13 +4874,14 @@ function renderAdminAccountsSection(allAdmins){
       </select>
     </div>
     <table class="roster">
-      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Last Login</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Faculty ID</th><th>Designation</th><th>Login</th><th>Status</th><th>Last Login</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(u=>`
           <tr>
             <td class="td-name">${escapeHtml(u.fullName)}${u.id===currentUser.id?' <span class="pill unmarked" style="padding:2px 8px;">you</span>':''}${u.id==='u1'?' <span class="pill unmarked" style="padding:2px 8px;">primary</span>':''}</td>
-            <td class="roll-mono">${escapeHtml(u.username)}</td>
-            <td>${u.designation==='Admin'?'🛡️ Admin':u.designation==='HOD'?'🏛️ HOD':'👨‍🏫 Teacher'}</td>
+            <td class="roll-mono">${escapeHtml(u.facultyId||"—")}</td>
+            <td>${u.designation==='Admin'?'🛡️ Admin':u.designation==='HOD'?'🏛️ HOD':'👨‍🏫 '+escapeHtml(u.designation||'Lecturer')}</td>
+            <td style="font-size:12.5px;">${staffLoginType(u)==='username' ? `👤 ${escapeHtml(u.username)} <span class="pill unmarked" style="padding:1px 7px;">username</span>` : escapeHtml(u.email)}${u.mobile?`<div style="color:var(--text-faint);">📱 ${escapeHtml(u.mobile)}</div>`:""}</td>
             <td>${statusPill(u.status)}</td>
             <td style="font-size:12px;color:var(--text-faint);">${u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "Never"}</td>
             <td class="td-status">
@@ -4866,7 +4898,7 @@ function renderAdminAccountsSection(allAdmins){
                 `}
               </div>
             </td>
-          </tr>`).join("") || `<tr><td colspan="6"><div class="empty-state"><div class="emoji">🔎</div>No Admin/Teacher accounts match.</div></td></tr>`}
+          </tr>`).join("") || `<tr><td colspan="7"><div class="empty-state"><div class="emoji">🔎</div>No Admin/Teacher accounts match.</div></td></tr>`}
       </tbody>
     </table>
   </div>`;
@@ -5099,20 +5131,21 @@ function openUserModal(editId, presetRole){
       <div id="umError"></div>
       <div class="field"><label>Full Name${reqStar()}</label><input class="field-input" id="umName" value="${editing?escapeHtml(editing.fullName):""}"></div>
       <div class="field" id="umUserIdWrap"><label>Registration No.${reqStar()}</label><input class="field-input" id="umUserId" value="${editing?escapeHtml(editing.userId||""):""}"></div>
+      <div class="field" id="umFacultyIdWrap"><label>Faculty ID${editing?"":reqStar()}</label><input class="field-input" id="umFacultyId" autocomplete="off" value="${editing?escapeHtml(editing.facultyId||""):""}"></div>
       <div class="field" id="umDesignationWrap"><label>Designation</label>
         <select class="field-input" id="umDesignation">
-          <option value="Teacher" ${!["Admin","HOD"].includes(editing?.designation)?'selected':''}>Teacher</option>
-          <option value="HOD" ${editing?.designation==='HOD'?'selected':''}>HOD</option>
-          <option value="Admin" ${editing?.designation==='Admin'?'selected':''}>Admin</option>
+          ${STAFF_DESIGNATIONS.map(d=>`<option ${(editing?.designation||"Lecturer")===d?'selected':''}>${d}</option>`).join("")}
         </select>
       </div>
       ${canSeePrimaryContact ? `
-      <div class="field"><label>Email (optional)</label><input class="field-input" id="umEmail" type="email" value="${editing?escapeHtml(editing.email||""):""}"></div>
+      <div class="field" id="umLoginTypeWrap"><label>Sign in with</label>
+        <select class="field-input" id="umLoginType"><option value="email" ${(editing?staffLoginType(editing):"email")==="email"?"selected":""}>Email</option><option value="username" ${(editing?staffLoginType(editing):"email")==="username"?"selected":""}>Username (person has no email)</option></select></div>
+      <div class="field" id="umEmailWrap"><label id="umEmailLabel">Email (optional)</label><input class="field-input" id="umEmail" type="email" value="${editing?escapeHtml(editing.email||""):""}"></div>
       <div class="field"><label>Mobile (optional)</label><input class="field-input" id="umMobile" value="${editing?escapeHtml(editing.mobile||""):""}"></div>
       ` : `
       <div class="note-strip">🔒 <span>Email and mobile for the primary Admin account are private — only the primary Admin can view or edit them.</span></div>
       `}
-      <div class="field"><label>Username${reqStar()}</label><input class="field-input" id="umUsername" autocomplete="off" value="${editing?escapeHtml(editing.username):""}"></div>
+      <div class="field" id="umUsernameWrap"><label>Username${reqStar()}</label><input class="field-input" id="umUsername" autocomplete="off" value="${editing?escapeHtml(editing.username):""}"></div>
       ${!editing ? `
       <div class="field"><label>Password${reqStar()}</label><div class="password-field"><input class="field-input" id="umPassword" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" id="umPasswordToggle" aria-label="Show password">👁️</button></div></div>
       <div class="field"><label>Confirm Password${reqStar()}</label><div class="password-field"><input class="field-input" id="umConfirm" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" id="umConfirmToggle" aria-label="Show password">👁️</button></div></div>
@@ -5132,10 +5165,9 @@ function openUserModal(editId, presetRole){
           ${activeStuds.map(s=>`<option value="${s.id}" ${editing?.studentId===s.id?'selected':''}>${escapeHtml(s.name)} — ${escapeHtml(s.rollNo)}</option>`).join("")}
         </select>
       </div>
-      <div class="field" id="umBranchWrap"><label>Branch</label><input class="field-input" id="umBranch" value="${editing?escapeHtml(editing.branch||""):""}"></div>
+      <div class="field" id="umBranchWrap"><label id="umBranchLabel">Branch</label><input class="field-input" id="umBranch" value="${editing?escapeHtml(editing.branch||""):""}"></div>
       <div class="field" id="umSemesterWrap"><label>Semester</label><input class="field-input" id="umSemester" value="${editing?escapeHtml(editing.semester||""):""}"></div>
       <div class="field" id="umSectionWrap"><label>Section</label><input class="field-input" id="umSection" value="${editing?escapeHtml(editing.section||""):""}"></div>
-      <div class="field" id="umSubjectWrap"><label>Subject taught (optional)</label><input class="field-input" id="umSubject" value="${editing?escapeHtml(editing.subject||""):""}"></div>
       <div class="field"><label>Status</label>
         <select class="field-input" id="umStatus">
           <option value="active" ${!editing||editing.status==='active'?'selected':''}>Active</option>
@@ -5155,7 +5187,8 @@ function openUserModal(editId, presetRole){
   const semesterWrap = backdrop.querySelector("#umSemesterWrap");
   const sectionWrap = backdrop.querySelector("#umSectionWrap");
   const designationWrap = backdrop.querySelector("#umDesignationWrap");
-  const subjectWrap = backdrop.querySelector("#umSubjectWrap");
+  const facIdWrap = backdrop.querySelector("#umFacultyIdWrap"), loginTypeWrap = backdrop.querySelector("#umLoginTypeWrap");
+  const emailWrap = backdrop.querySelector("#umEmailWrap"), usernameWrap = backdrop.querySelector("#umUsernameWrap");
   // Shows only the fields relevant to the account type being created/edited —
   // Registration No./Student link/Branch/Semester/Section for Students,
   // Designation/Subject-taught for Admin/Teacher — per the "appropriate
@@ -5164,14 +5197,24 @@ function openUserModal(editId, presetRole){
     const admin = roleSel.value === "admin";
     linkWrap.style.display = admin ? "none" : "";
     userIdWrap.style.display = admin ? "none" : "";
-    branchWrap.style.display = admin ? "none" : "";
     semesterWrap.style.display = admin ? "none" : "";
     sectionWrap.style.display = admin ? "none" : "";
     designationWrap.style.display = admin ? "" : "none";
-    subjectWrap.style.display = admin ? "" : "none";
+    facIdWrap.style.display = admin ? "" : "none";
+    backdrop.querySelector("#umBranchLabel").textContent = admin ? "Department" : "Branch";
+    const lt = backdrop.querySelector("#umLoginType");
+    if(loginTypeWrap) loginTypeWrap.style.display = admin ? "" : "none";
+    const byUsername = admin && lt && lt.value === "username";
+    if(usernameWrap) usernameWrap.style.display = (!admin || byUsername) ? "" : "none";
+    if(emailWrap){
+      emailWrap.style.display = byUsername ? "none" : "";
+      const lab = backdrop.querySelector("#umEmailLabel");
+      if(lab) lab.innerHTML = admin ? `Email${reqStar()} <small style="font-weight:400;">(sign-in ID)</small>` : "Email (optional)";
+    }
   };
   syncFieldVisibility();
   if(roleSel.tagName === "SELECT") roleSel.onchange = syncFieldVisibility;
+  const ltSel = backdrop.querySelector("#umLoginType"); if(ltSel) ltSel.onchange = syncFieldVisibility;
   const pwInput = backdrop.querySelector("#umPassword");
   if(pwInput) pwInput.oninput = e=> renderStrengthMeter("umStrength", e.target.value);
   wirePasswordToggle("umPassword", "umPasswordToggle");
@@ -5193,18 +5236,36 @@ function openUserModal(editId, presetRole){
   backdrop.querySelector("#umCancel").onclick = ()=> backdrop.remove();
   backdrop.addEventListener("click", e=>{ if(e.target===backdrop) backdrop.remove(); });
   backdrop.querySelector("#umSave").onclick = async ()=>{
-    const fullName = document.getElementById("umName").value.trim();
-    const username = document.getElementById("umUsername").value.trim();
+    const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ""; };
+    const fullName = val("umName");
     const finalRole = document.getElementById("umRole").value;
     const finalIsAdmin = finalRole === "admin";
     const showErr = (msg)=>{ document.getElementById("umError").innerHTML = `<div class="login-error">⚠️ ${escapeHtml(msg)}</div>`; };
-    const requiredFields = [{id:"umName", label:"Full Name"}, {id:"umUsername", label:"Username"}];
-    if(!finalIsAdmin) requiredFields.push({id:"umUserId", label:"Registration No."});
+    const loginType = finalIsAdmin ? (canSeePrimaryContact ? val("umLoginType") : staffLoginType(editing)) : "username";
+    const requiredFields = [{id:"umName", label:"Full Name"}];
+    if(!finalIsAdmin) requiredFields.push({id:"umUsername", label:"Username"}, {id:"umUserId", label:"Registration No."});
+    else{
+      if(!editing) requiredFields.push({id:"umFacultyId", label:"Faculty ID"});
+      if(canSeePrimaryContact) requiredFields.push(loginType === "email" ? {id:"umEmail", label:"Email"} : {id:"umUsername", label:"Username"});
+    }
     if(!editing) requiredFields.push({id:"umPassword", label:"Password"}, {id:"umConfirm", label:"Confirm Password"});
     const missing = validateRequired(requiredFields);
     if(missing.length){ showErr(`Please fill in: ${missing.join(", ")}.`); return; }
-    const dupe = DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase() && u.id!==editId);
-    if(dupe){ showErr("That username is already taken."); return; }
+
+    const email = canSeePrimaryContact ? (finalIsAdmin && loginType === "username" ? "" : val("umEmail")) : (editing?.email || "");
+    const mobile = canSeePrimaryContact ? cleanMobile(val("umMobile")) : (editing?.mobile || "");
+    if(finalIsAdmin && canSeePrimaryContact){
+      if(loginType === "email" && !isValidEmail(email)){ showErr("Please enter a valid Email address."); return; }
+      if(mobile && !isValidMobile(mobile)){ showErr("Mobile number must be 10 digits."); return; }
+    }
+    // Email accounts keep their existing internal username, new ones use the email as the username.
+    let username = val("umUsername");
+    if(finalIsAdmin && loginType === "email") username = (editing && staffLoginType(editing) === "email" && editing.username) ? editing.username : email.toLowerCase();
+    if(!finalIsAdmin || loginType === "username"){ if(!username){ showErr("Please enter a username."); return; } }
+    if(DB.users.find(u=>u.username.toLowerCase()===username.toLowerCase() && u.id!==editId)){ showErr(loginType==="username" || !finalIsAdmin ? "That username is already taken." : "That email is already registered."); return; }
+    if(email && DB.users.find(u=>u.email && u.email.toLowerCase()===email.toLowerCase() && u.id!==editId && u.role==="admin") && finalIsAdmin){ showErr("That email is already registered."); return; }
+    const facultyId = finalIsAdmin ? val("umFacultyId") : "";
+    if(facultyId && DB.users.find(u=>u.facultyId && u.facultyId.toLowerCase()===facultyId.toLowerCase() && u.id!==editId)){ showErr("That Faculty ID is already used."); return; }
     if(!editing){
       const pw = document.getElementById("umPassword").value, confirm = document.getElementById("umConfirm").value;
       const pwErr = validateNewPassword(pw, confirm);
@@ -5212,18 +5273,17 @@ function openUserModal(editId, presetRole){
     }
     const fields = {
       fullName, username,
-      userId: finalIsAdmin ? (editing?.userId || "") : document.getElementById("umUserId").value.trim(),
-      email: canSeePrimaryContact ? document.getElementById("umEmail").value.trim() : (editing?.email || ""),
-      mobile: canSeePrimaryContact ? document.getElementById("umMobile").value.trim() : (editing?.mobile || ""),
-      role: finalRole,
-      designation: finalIsAdmin ? document.getElementById("umDesignation").value : undefined,
-      studentId: finalIsAdmin ? null : (document.getElementById("umStudentLink").value || null),
-      branch: finalIsAdmin ? (editing?.branch || "") : document.getElementById("umBranch").value.trim(),
-      semester: finalIsAdmin ? (editing?.semester || "") : document.getElementById("umSemester").value.trim(),
-      section: finalIsAdmin ? (editing?.section || "") : document.getElementById("umSection").value.trim(),
-      subject: document.getElementById("umSubject").value.trim(),
-      status: document.getElementById("umStatus").value
+      userId: finalIsAdmin ? (editing?.userId || "") : val("umUserId"),
+      email, mobile, role: finalRole,
+      designation: finalIsAdmin ? val("umDesignation") : undefined,
+      studentId: finalIsAdmin ? null : (val("umStudentLink") || null),
+      branch: val("umBranch"),
+      semester: finalIsAdmin ? (editing?.semester || "") : val("umSemester"),
+      section: finalIsAdmin ? (editing?.section || "") : val("umSection"),
+      subject: editing?.subject || "",
+      status: val("umStatus")
     };
+    if(finalIsAdmin){ fields.loginType = loginType; fields.facultyId = facultyId || editing?.facultyId || ""; }
     if(editing){
       Object.assign(editing, fields);
       if(!finalIsAdmin) delete editing.designation;
@@ -5233,7 +5293,7 @@ function openUserModal(editId, presetRole){
       const user = { id:"u"+Date.now(), ...fields, lastLogin:null, createdAt:new Date().toISOString(), sessionVersion:0 };
       await setUserPassword(user, document.getElementById("umPassword").value, finalIsAdmin);
       DB.users.push(user);
-      addLog(`User created: ${fullName} (${finalIsAdmin?(fields.designation||'Admin/Teacher'):'Student'})`); toast("User created","success");
+      addLog(`User created: ${fullName} (${finalIsAdmin?(fields.designation||'Faculty'):'Student'})`); toast("User created","success");
     }
     saveDB(DB); backdrop.remove();
     state.userTab = finalIsAdmin ? "admin" : "student";
@@ -5405,7 +5465,7 @@ function renderAbout(){
   const connected = window.FirestoreSync && window.FirestoreSync.enabled;
   return `
   <div class="card" style="padding:24px;max-width:640px;">
-    <h3>👥 Class Attendance Manager</h3>
+    <h3>👥 Class Management Portal</h3>
     <p style="color:var(--text-dim);line-height:1.7;">Built to take attendance in under a minute. Data is stored locally on this device first (so it always works with zero setup and no internet connection)${connected?", and syncs to Firebase in real time across every signed-in device.":"."}</p>
     ${connected ? `
     <h4>☁️ Cloud Sync — Connected</h4>
