@@ -15,6 +15,7 @@ const APP_VERSION = "1.0.0";
    Finished sessions are marked "archived": same app, kept apart.
 --------------------------------------------------------- */
 const SEM_DATA_VIEWS = ["attendance","students","subjects","academic","results","timetable","registers","history","reports","my-attendance"];
+const STAFF_DIR_KEY = "esh_staff_dir_v1";      // faculty accounts shared by EVERY session
 const BATCH_REG_KEY = "esh_batches_v1";
 const ACTIVE_BATCH_KEY = "esh_active_batch";
 function loadBatchRegistry(){
@@ -38,6 +39,79 @@ const STORAGE_KEY = batchStorageKey(ACTIVE_BATCH);
 const SESSION_KEY = ACTIVE_BATCH === "main" ? "esh_attendance_session_v1" : "esh_attendance_session_v1__" + ACTIVE_BATCH;
 function activeBatchInfo(){ return batchById(ACTIVE_BATCH); }
 function isArchivedBatch(){ return activeBatchInfo().status === "archived"; }
+/* ---------------------------------------------------------
+   SHARED STAFF DIRECTORY — Admin / Lecturer / Lab Assistant / Lab Instructor
+   accounts belong to the whole institution, not to one session. They are kept
+   in one directory (this device + Firestore doc "staff") and every session
+   sees them automatically: approve an account once and it works in all
+   old and upcoming sessions, with the same password. Students stay per session.
+--------------------------------------------------------- */
+function loadStaffDir(){
+  try{ const d = JSON.parse(localStorage.getItem(STAFF_DIR_KEY)); if(d && Array.isArray(d.users)) return { users:d.users, deleted:d.deleted||[] }; }catch(e){}
+  return { users:[], deleted:[] };
+}
+function saveStaffDir(dir){ localStorage.setItem(STAFF_DIR_KEY, JSON.stringify(dir)); }
+const isStaffUser = u => !!u && u.role === "admin";
+const staffSig = u => { const c = { ...u }; delete c._ts; return JSON.stringify(c); };
+const cloneJson = o => JSON.parse(JSON.stringify(o));
+// Two-way sync between this session's staff and the directory. mode "save": a changed account is a local edit
+// (push it). mode "load": the directory wins ties. Newer stamp (_ts) always wins; stale copies are replaced.
+function syncStaffDirectory(mode){
+  const dir = loadStaffDir(), gone = new Set(dir.deleted), byId = new Map(dir.users.map(u=>[u.id, u]));
+  let dirChanged = false, dbChanged = false; const now = Date.now();
+  (DB.deletedUserIds||[]).forEach(id=>{ if(byId.has(id)){ byId.delete(id); gone.add(id); dirChanged = true; } });   // deleted here -> deleted everywhere
+  const before = DB.users.length;
+  DB.users = DB.users.filter(u => !(isStaffUser(u) && gone.has(u.id)));                                          // deleted elsewhere
+  if(DB.users.length !== before) dbChanged = true;
+  DB.users.forEach((u, i)=>{
+    if(!isStaffUser(u)) return;
+    const d = byId.get(u.id);
+    if(!d){ u._ts = u._ts || now; byId.set(u.id, cloneJson(u)); dirChanged = true; return; }
+    if(staffSig(u) === staffSig(d)){ if(u._ts !== d._ts){ u._ts = d._ts; dbChanged = true; } return; }
+    const us = u._ts || 0, ds = d._ts || 0;
+    if(us > ds || (us === ds && mode === "save")){ u._ts = us > ds ? us : now; byId.set(u.id, cloneJson(u)); dirChanged = true; }
+    else { DB.users[i] = cloneJson(d); dbChanged = true; }
+  });
+  byId.forEach(d=>{ if(!DB.users.some(u=>u.id === d.id)){ DB.users.push(cloneJson(d)); dbChanged = true; } });   // accounts from other sessions
+  if(dirChanged){ saveStaffDir({ users:Array.from(byId.values()), deleted:Array.from(gone) }); }
+  return { dirChanged, dbChanged };
+}
+function mergeStaffDirs(a, b){
+  const gone = new Set([...(a.deleted||[]), ...(b.deleted||[])]), m = new Map();
+  [...(a.users||[]), ...(b.users||[])].forEach(u=>{ if(gone.has(u.id)) return; const h = m.get(u.id); if(!h || (u._ts||0) > (h._ts||0)) m.set(u.id, u); });
+  return { users:Array.from(m.values()), deleted:Array.from(gone) };
+}
+function pushStaffToCloud(){ if(window.FirestoreSync && window.FirestoreSync.enabled && window.FirestoreSync.pushStaff) window.FirestoreSync.pushStaff(loadStaffDir()); }
+// Pulls faculty accounts created on other devices; true if this session's users changed.
+async function syncStaffCloud(){
+  if(!(window.FirestoreSync && window.FirestoreSync.enabled && window.FirestoreSync.pullStaff)) return false;
+  try{
+    const remote = await Promise.race([window.FirestoreSync.pullStaff(), new Promise(r=>setTimeout(()=>r(null), 4000))]);
+    const merged = mergeStaffDirs(loadStaffDir(), remote || { users:[], deleted:[] });
+    saveStaffDir(merged);
+    if(!remote || JSON.stringify(mergeStaffDirs(remote, { users:[], deleted:[] })) !== JSON.stringify(merged)) window.FirestoreSync.pushStaff(merged);
+    const r = syncStaffDirectory("load");
+    if(r.dbChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));
+    return r.dbChanged;
+  }catch(e){ return false; }
+}
+// Switching session keeps the faculty member signed in (their account exists in every session).
+function switchBatchKeepLogin(id){
+  const raw = localStorage.getItem(SESSION_KEY), rawS = sessionStorage.getItem(SESSION_KEY);
+  const key = id === "main" ? "esh_attendance_session_v1" : "esh_attendance_session_v1__" + id;
+  if(raw) localStorage.setItem(key, raw); else if(rawS) sessionStorage.setItem(key, rawS);
+  switchBatch(id);
+}
+function openSessionSwitcher(){
+  const cur = BATCHES.list.filter(b=>b.status!=="archived"), old = BATCHES.list.filter(b=>b.status==="archived");
+  const row = b => `<button type="button" class="btn ${b.id===ACTIVE_BATCH?"btn-gold":""}" data-open-batch="${escapeHtml(b.id)}" style="width:100%;justify-content:space-between;margin-bottom:8px;">${escapeHtml(b.name)}<span>${b.id===ACTIVE_BATCH?"open now":"Open ›"}</span></button>`;
+  const m = acModal(`<h3>🎓 Sessions</h3><p class="sub" style="text-align:left;">Your faculty account works in every session.</p>
+    ${cur.length?`<div style="font-weight:600;margin:6px 0;">Current</div>${cur.map(row).join("")}`:""}
+    ${old.length?`<div style="font-weight:600;margin:10px 0 6px;">📁 Archive</div>${old.map(row).join("")}`:""}
+    <div class="actions"><button class="btn" data-close>Close</button></div>`);
+  m.querySelectorAll("[data-open-batch]").forEach(b=> b.onclick = ()=>{ const id = b.dataset.openBatch; if(id === ACTIVE_BATCH){ m.remove(); return; } switchBatchKeepLogin(id); });
+}
+document.addEventListener("click", e=>{ if(e.target.closest && e.target.closest("#sessionChip") && currentUser && isAdmin()) openSessionSwitcher(); });
 function saveBatches(){ localStorage.setItem(BATCH_REG_KEY, JSON.stringify(BATCHES)); }
 function pushBatches(){ if(window.FirestoreSync && window.FirestoreSync.enabled) window.FirestoreSync.pushRegistry(BATCHES.list); }
 function mergeBatchLists(a, b){
@@ -210,6 +284,7 @@ function loadDB(){
   return fresh;
 }
 function saveDB(db, opts){
+  if(STAFF_SYNC_ON && db === DB){ const r = syncStaffDirectory("save"); if(r.dirChanged) pushStaffToCloud(); }   // faculty accounts -> shared directory
   db._localSavedAt = Date.now(); // rough freshness signal, used by mergeCloudDB for fields with no per-record timestamp (settings, className, liveAttendance)
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   // Cloud sync: mirrors this same DB object to Firestore, so every other
@@ -324,7 +399,9 @@ function mergeCloudDB(localDB, remoteDB){
   return merged;
 }
 
+let STAFF_SYNC_ON = false;   // becomes true once DB exists (saveDB runs during the very first load)
 let DB = loadDB();
+STAFF_SYNC_ON = true;
 
 /* ---------------------------------------------------------
    SUBJECTS — DB.subjects is the live, editable subject list (see Subject
@@ -690,6 +767,7 @@ async function refreshAuthDataFromCloud(){
 }
 async function attemptLogin(username, password, remember, expectedRole){
   await refreshAuthDataFromCloud();
+  if(expectedRole === "admin") await syncStaffCloud();
   const idv = username.trim().toLowerCase();
   const user = expectedRole === "admin" ? findStaffByLogin(idv) : DB.users.find(u=>u.username.toLowerCase() === idv);
   if(!user){
@@ -1772,7 +1850,7 @@ function renderShell(){
         </div>
         <div class="topbar-right">
           <div class="topbar-status-pills">
-            <span class="role-badge">🎓 ${escapeHtml(activeBatchInfo().name)}${isArchivedBatch()?" · 📁 Archive":""}</span>
+            <${isAdmin()?'button type="button" id="sessionChip" title="Change session"':'span'} class="role-badge" ${isAdmin()?'style="cursor:pointer;"':''}>🎓 ${escapeHtml(activeBatchInfo().name)}${isArchivedBatch()?" · 📁 Archive":""}${isAdmin()?" ▾":""}</${isAdmin()?'button':'span'}>
             <span class="role-badge">📅 ${new Date().toLocaleDateString([], {day:'2-digit',month:'short',year:'numeric'})}</span>
             <span class="role-badge" id="liveClock">🕒 ${currentTimeStr()}</span>
             ${(window.FirestoreSync && window.FirestoreSync.enabled) ? `<span class="role-badge sync-badge" id="cloudSyncBadge" style="display:none;"></span>` : ""}
@@ -2941,6 +3019,11 @@ async function permanentlyDeleteSessionRecord(id){
 /* ---------------------------------------------------------
    STUDENTS VIEW
 --------------------------------------------------------- */
+// A soft colour per name for the round initial on student cards.
+function avatarStyle(name){
+  let h = 0; for(const c of String(name)) h = (h*31 + c.charCodeAt(0)) >>> 0; h = h % 360;
+  return `background:hsl(${h},70%,90%);color:hsl(${h},55%,32%);`;
+}
 function renderStudents(){
   let list = activeStudents();
   const q = state.studentsSearch.trim().toLowerCase();
@@ -2951,7 +3034,7 @@ function renderStudents(){
   return `<div class="sem-layout">${renderSemSide()}<div class="sem-main">${semViewStripHtml()}
   <div class="section-title">
     <h2>👥 Students List <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length})</span></h2>
-    <div style="display:flex;gap:8px;">
+    <div class="stu-actions">
       <button class="btn btn-sm" id="sortRoll">Sort: Roll No.</button>
       <button class="btn btn-sm" id="sortName">Sort: Name</button>
       ${isAdmin() && deletedCount ? `<button class="btn btn-sm" id="viewDeleted">🗑️ Deleted (${deletedCount})</button>`:""}
@@ -2959,23 +3042,23 @@ function renderStudents(){
       <button class="btn btn-primary btn-sm" id="addStudentBtn">➕ Add Student</button>
     </div>
   </div>
-  <div class="panel">
+  <div class="panel cards-mobile">
     <div class="panel-toolbar">
       <div class="search-input"><span class="ic">🔍</span><input id="stSearch" placeholder="Search by name or roll no..." value="${escapeHtml(state.studentsSearch)}"></div>
     </div>
-    <table class="roster">
+    <table class="roster stu-table">
       <thead><tr><th class="td-sno">S.No.</th><th>Name</th><th>Roll No.</th><th>Registration No.</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(s=>`
           <tr>
             <td class="td-sno">${s.sNo}</td>
-            <td class="td-name"><button class="link-btn" data-profile="${s.id}">${escapeHtml(s.name)}</button></td>
+            <td class="td-name"><span class="stu-avatar" style="${avatarStyle(s.name)}">${escapeHtml((s.name.trim()[0]||"?").toUpperCase())}</span><div class="stu-main"><button class="link-btn" data-profile="${s.id}">${escapeHtml(s.name)}</button><div class="stu-meta">Roll ${escapeHtml(s.rollNo)}${s.regNo?` · Reg ${escapeHtml(s.regNo)}`:""}</div></div></td>
             <td class="td-roll roll-mono">${escapeHtml(s.rollNo)}</td>
-            <td class="td-status roll-mono" style="font-size:12.5px;color:var(--text-dim);">${escapeHtml(s.regNo||"—")}</td>
-            <td class="td-status">
+            <td class="td-reg td-status roll-mono" style="font-size:12.5px;color:var(--text-dim);">${escapeHtml(s.regNo||"—")}</td>
+            <td class="td-status td-actions">
               <div class="status-btns">
-                <button class="btn btn-sm" data-edit="${s.id}">✏️ Edit</button>
-                ${isAdmin() ? `<button class="btn btn-sm btn-outline-danger" data-del="${s.id}">🗑️ Delete</button>` : ""}
+                <button class="btn btn-sm" data-edit="${s.id}" aria-label="Edit">✏️<span class="btn-label"> Edit</span></button>
+                ${isAdmin() ? `<button class="btn btn-sm btn-outline-danger" data-del="${s.id}" aria-label="Delete">🗑️<span class="btn-label"> Delete</span></button>` : ""}
               </div>
             </td>
           </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state"><div class="emoji">🔎</div>No students found.</div></td></tr>`}
@@ -4018,7 +4101,7 @@ function renderSessionsCard(){
   return `
     <div class="card settings-card" style="grid-column:1/-1;">
       <h4>🎓 Sessions</h4>
-      <p class="sub" style="text-align:left;margin:0 0 10px;">Every session (e.g. 2024-27) keeps its own students, subjects and attendance. When a batch finishes, move it to the Archive: it stays exactly the same, just apart from current sessions. Choose the session on the login screen.</p>
+      <p class="sub" style="text-align:left;margin:0 0 10px;">Every session (e.g. 2024-27) keeps its own students, subjects and attendance. When a batch finishes, move it to the Archive: it stays exactly the same, just apart from current sessions. Faculty accounts work in every session — tap the 🎓 session name at the top to switch.</p>
       ${BATCHES.list.map(b=>`
       <div class="settings-row"><span class="lbl">${escapeHtml(b.name)} ${b.id===ACTIVE_BATCH?'<span class="pill present" style="padding:2px 8px;">open now</span>':''}<small>${b.status==="archived"?"📁 Archived":"Current"}</small></span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -4051,8 +4134,7 @@ function textModal({title, label, value="", confirmText="Save", extraHtml=""}){
 }
 function bindSessionsCard(){
   document.querySelectorAll("[data-batch-open]").forEach(b=> b.onclick = ()=>{
-    // Logs out of this session first; the next screen is that session's login.
-    doLogout(); switchBatch(b.dataset.batchOpen);
+    switchBatchKeepLogin(b.dataset.batchOpen);      // faculty accounts work in every session: no new login needed
   });
   document.querySelectorAll("[data-batch-rename]").forEach(b=> b.onclick = async ()=>{
     const info = batchById(b.dataset.batchRename);
@@ -4072,7 +4154,7 @@ function bindSessionsCard(){
     if(toArchive && info.id === ACTIVE_BATCH){
       // Leave the archived session; open a current one (if any) at the login screen.
       const next = BATCHES.list.find(x=>x.status!=="archived");
-      doLogout(); switchBatch(next ? next.id : info.id);
+      switchBatchKeepLogin(next ? next.id : info.id);
       return;
     }
     toast(toArchive ? "Moved to Archive" : "Moved to Current","success"); render();
@@ -4081,27 +4163,24 @@ function bindSessionsCard(){
   if(nb) nb.onclick = async ()=>{
     const r = await textModal({ title:"➕ New Session", label:"Session name (e.g. 2025-28)", confirmText:"Create",
       extraHtml:`<div class="field"><label>Which semester is this batch in now?</label><select class="field-input" id="tmSem">${[1,2,3,4,5,6].map(n=>`<option value="${n}">${ordinalSuffix(n)} Semester</option>`).join("")}</select></div>
-        <label class="remember-row"><input type="checkbox" id="tmStaff" checked/> Copy Admin/Teacher accounts from this session</label>` });
+        <p class="sub" style="text-align:left;font-size:12.5px;">Faculty accounts are shared: everyone already approved can sign in to this session with no copying.</p>` });
     if(!r) return;
-    createBatch(r.value, r.sem, r.copyStaff);
+    createBatch(r.value, r.sem);
     toast("Session created — pick it on the login screen","success"); render();
   };
 }
 // A brand-new empty session: no students, subjects or attendance. Staff
 // logins can be copied so the same teachers can sign in to it.
-function createBatch(name, sem, copyStaff){
+function createBatch(name, sem){
   const id = "b" + Date.now().toString(36);
-  const staff = copyStaff ? DB.users.filter(u=>u.role==="admin" && u.status==="active").map(u=>JSON.parse(JSON.stringify(u))) : [];
+  syncStaffDirectory("save");                  // make sure every current faculty account is in the shared directory
   const fresh = migrateDB({
     students: [], className: DB.className, sessions: [], logs: [], subjects: [],
-    users: staff, pendingCredentialReveal: [], liveAttendance: {},
+    users: [], pendingCredentialReveal: [], liveAttendance: {},
     settings: { theme:DB.settings.theme, accent:DB.settings.accent, defaultSubjectCode:"", lastSubjectCode:"", autoSave:true,
                 fontSize:DB.settings.fontSize||"normal", reportFormat:DB.settings.reportFormat||"simple", firstSemester:sem, baseSemester:sem }
   });
   ensureSemFolders(fresh);
-  if(!staff.length) fresh.users = [{ id:"u1", fullName:"Admin", username:"admin", role:"admin", designation:"Admin", userId:"", email:"", mobile:"",
-    branch:"", semester:"", section:"", subject:"", status:"active", studentId:null, lastLogin:null, createdAt:new Date().toISOString(),
-    sessionVersion:0, needsPasswordInit:true, forceChangePassword:true, isSeedDefault:true }];
   fresh._localSavedAt = Date.now();
   localStorage.setItem(batchStorageKey(id), JSON.stringify(fresh));
   BATCHES.list.push({ id, name, status:"active", updatedAt:Date.now() });
@@ -4557,7 +4636,7 @@ function renderSubjects(){
     <h2>📚 Subjects <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length})</span></h2>
     <button class="btn btn-primary btn-sm" id="addSubjectBtn">➕ Add Subject</button>
   </div>
-  <div class="panel">
+  <div class="panel cards-mobile">
     <div class="panel-toolbar">
       <div class="search-input"><span class="ic">🔍</span><input id="subjectSearch" placeholder="Search code, name, faculty..." value="${escapeHtml(state.subjectSearch)}"></div>
       <select class="field-input" id="subjectTypeFilter" style="max-width:140px;">
@@ -4571,18 +4650,18 @@ function renderSubjects(){
         <option value="Archived" ${state.subjectStatusFilter==='Archived'?'selected':''}>Archived</option>
       </select>
     </div>
-    <table class="roster">
+    <table class="roster subj-table">
       <thead><tr><th>Code</th><th>Subject</th><th>Faculty</th><th>Sem</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(s=>`
           <tr>
-            <td class="roll-mono">${escapeHtml(s.code)}</td>
-            <td class="td-name">${escapeHtml(s.name)}</td>
-            <td style="font-size:13px;">${escapeHtml(s.faculty || "Not Assigned")}</td>
-            <td>${escapeHtml(String(s.semester))}</td>
-            <td><span class="pill ${s.type==='Lab'?'unmarked':'present'}" style="padding:2px 9px;">${escapeHtml(s.type)}</span></td>
-            <td><span class="pill ${s.status==='Active'?'present':'absent'}">${escapeHtml(s.status)}</span></td>
-            <td class="td-status">
+            <td class="s-code roll-mono">${escapeHtml(s.code)}</td>
+            <td class="td-name s-name">${escapeHtml(s.name)}</td>
+            <td class="s-fac" style="font-size:13px;">${escapeHtml(s.faculty || "Not Assigned")}</td>
+            <td class="s-sem">${escapeHtml(String(s.semester))}</td>
+            <td class="s-type"><span class="pill ${s.type==='Lab'?'unmarked':'present'}" style="padding:2px 9px;">${escapeHtml(s.type)}</span></td>
+            <td class="s-stat"><span class="pill ${s.status==='Active'?'present':'absent'}">${escapeHtml(s.status)}</span></td>
+            <td class="td-status s-act">
               <div class="status-btns">
                 <button class="btn btn-sm" data-edit-subject="${s.id}">✏️ Edit</button>
                 <button class="btn btn-sm" data-change-faculty="${s.id}">👨‍🏫 Faculty</button>
@@ -5512,6 +5591,7 @@ function downloadFile(filename, content){
    BOOT
 --------------------------------------------------------- */
 async function boot(){
+  if(syncStaffDirectory("load").dbChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));   // faculty accounts from other sessions
   await initializeDefaultPasswords();
   await autoProvisionStudentAccounts();
   fillSem6Faculty();
@@ -5534,6 +5614,7 @@ async function boot(){
   // the currentUser guards inside connectCloudSync/setSyncStatus.
   connectCloudSync();
   syncBatches().then(changed=>{ if(changed && !currentUser) render(); });
+  syncStaffCloud().then(changed=>{ if(changed && !currentUser) render(); });
 }
 document.addEventListener("DOMContentLoaded", boot);
 

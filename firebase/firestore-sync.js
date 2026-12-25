@@ -61,6 +61,7 @@ const BATCH_ID = (localStorage.getItem("esh_active_batch") || "main");
 const DOC_ID = /^[A-Za-z0-9_]+$/.test(BATCH_ID) && BATCH_ID !== "batches" ? BATCH_ID : "main";
 const DOC_REF = FIREBASE_ENABLED ? doc(db, "appData", DOC_ID) : null;
 const REG_REF = FIREBASE_ENABLED ? doc(db, "appData", "batches") : null;
+const STAFF_REF = FIREBASE_ENABLED ? doc(db, "appData", "staff") : null;   // faculty accounts shared by every session
 
 let ready = false;
 let pushTimer = null;
@@ -245,6 +246,17 @@ async function pushRegistry(list) {
   try { await ensureAuth(); await setDoc(REG_REF, { list, _updatedAt: Date.now() }); }
   catch (e) { console.warn("Session list not synced:", e.message || e); }
 }
+/** Faculty accounts (shared by every session), kept in appData/staff. */
+async function pullStaff() {
+  if (!FIREBASE_ENABLED) return null;
+  try { await ensureAuth(); const snap = await getDoc(STAFF_REF); return snap.exists() ? (snap.data().dir || null) : null; }
+  catch (e) { return null; }
+}
+async function pushStaff(dir) {
+  if (!FIREBASE_ENABLED) return;
+  try { await ensureAuth(); await setDoc(STAFF_REF, { dir, _updatedAt: Date.now() }); }
+  catch (e) { console.warn("Faculty accounts not synced:", e.message || e); }
+}
 /** Creates the cloud document of a brand-new session. */
 async function pushBatchDoc(id, dbObject) {
   if (!FIREBASE_ENABLED || !/^[A-Za-z0-9_]+$/.test(id)) return;
@@ -253,7 +265,7 @@ async function pushBatchDoc(id, dbObject) {
 }
 
 window.FirestoreSync = {
-  pullRegistry, pushRegistry, pushBatchDoc,
+  pullRegistry, pushRegistry, pushBatchDoc, pullStaff, pushStaff,
   init,
   push,
   pullLatest,

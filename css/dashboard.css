@@ -689,3 +689,71 @@ table.register-table thead th{position:sticky;top:0;background:var(--surface-2);
 .tt-mobile{display:none;}
 @media (max-width:720px){ .tt-desktop{display:none;} .tt-mobile{display:block;} }
 .tt-next{margin-top:6px;font-size:12.5px;color:#14532d;background:rgba(255,255,255,.55);border-radius:8px;padding:4px 8px;display:inline-block;}
+
+/* ============================================================
+   Phone layout (≤720px): Students and Subjects become cards
+   ============================================================ */
+.stu-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.stu-avatar,.stu-meta{display:none;}
+.stu-main{display:inline;}
+.s-sem::before{content:"";}
+@media (max-width:720px){
+  /* the page never scrolls sideways */
+  .content{overflow-x:hidden;}
+  .section-title{align-items:stretch;}
+
+  /* previous semesters: a chip bar above the list instead of a thin column */
+  .sem-layout{display:block;}
+  .sem-side{display:flex;align-items:center;gap:8px;overflow-x:auto;position:static;padding:8px 10px;margin-bottom:12px;border-radius:14px;}
+  .sem-side-title{flex:0 0 auto;margin:0;font-size:11px;white-space:nowrap;}
+  .sem-side-btn{flex:0 0 auto;width:auto;margin:0;flex-direction:row;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;white-space:nowrap;}
+  .sem-side-btn small{font-size:11px;}
+  .sem-side-empty{padding:0;font-size:12.5px;white-space:nowrap;}
+  .sem-current-chip{margin-bottom:10px;}
+
+  /* action buttons: tidy 2-column grid, Add Student on top */
+  .stu-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;}
+  .stu-actions .btn{height:42px;justify-content:center;font-size:13px;}
+  .stu-actions #exportStudentsXlsx:nth-last-child(2):nth-child(odd){grid-column:1 / -1;}
+  .stu-actions #addStudentBtn{grid-column:1 / -1;order:-1;height:46px;font-size:14.5px;}
+
+  /* card lists */
+  .panel.cards-mobile{background:transparent;border:none;box-shadow:none;overflow:visible;}
+  .panel.cards-mobile .panel-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:14px;margin-bottom:12px;padding:10px;}
+  .panel.cards-mobile .panel-toolbar .search-input{flex:1 1 100%;min-width:0;}
+  .panel.cards-mobile .panel-toolbar select{flex:1 1 calc(50% - 5px);max-width:none !important;min-width:0;}
+  .panel.cards-mobile table.roster{width:100%;}
+  .panel.cards-mobile table.roster tbody{display:grid;gap:12px;}
+  .panel.cards-mobile table.roster tr{
+    background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px;
+    box-shadow:0 3px 14px rgba(15,23,42,.07);gap:8px 10px;
+  }
+  .panel.cards-mobile table.roster td{padding:0;}
+
+  /* ----- students ----- */
+  .panel.cards-mobile table.stu-table tr{grid-template-columns:minmax(0,1fr) auto;align-items:center;}
+  .panel.cards-mobile table.stu-table td.td-name{grid-column:1;display:flex;align-items:center;gap:12px;min-width:0;}
+  .panel.cards-mobile table.stu-table .stu-avatar{display:inline-flex;flex:0 0 46px;width:46px;height:46px;border-radius:50%;align-items:center;justify-content:center;font-weight:700;font-size:18px;}
+  .panel.cards-mobile table.stu-table .stu-main{display:block;min-width:0;}
+  .panel.cards-mobile table.stu-table .stu-main .link-btn{font-size:15.5px;font-weight:700;text-align:left;line-height:1.25;word-break:break-word;}
+  .panel.cards-mobile table.stu-table .stu-meta{display:block;font-size:12px;color:var(--text-dim);margin-top:3px;}
+  .panel.cards-mobile table.stu-table td.td-roll,table.stu-table td.td-reg{display:none;}
+  .panel.cards-mobile table.stu-table td.td-actions{grid-column:2;grid-row:1;width:auto;}
+  .panel.cards-mobile table.stu-table .status-btns{gap:8px;}
+  .panel.cards-mobile table.stu-table .status-btns .btn{width:42px;height:42px;padding:0;justify-content:center;border-radius:12px;font-size:16px;}
+  .panel.cards-mobile table.stu-table .btn-label{display:none;}
+
+  /* ----- subjects ----- */
+  .panel.cards-mobile table.subj-table tr{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;}
+  .panel.cards-mobile table.subj-table td.s-code{grid-column:1;grid-row:1;font-size:12.5px;font-weight:600;color:var(--text-dim);}
+  .panel.cards-mobile table.subj-table td.s-type{grid-column:2;grid-row:1;}
+  .panel.cards-mobile table.subj-table td.s-stat{grid-column:3;grid-row:1;justify-self:end;}
+  .panel.cards-mobile table.subj-table td.s-name{grid-column:1 / -1;grid-row:2;font-size:16.5px;font-weight:700;line-height:1.3;}
+  .panel.cards-mobile table.subj-table td.s-fac{grid-column:1 / 3;grid-row:3;color:var(--text-dim);}
+  .panel.cards-mobile table.subj-table td.s-fac::before{content:"👨‍🏫 ";}
+  .panel.cards-mobile table.subj-table td.s-sem{grid-column:3;grid-row:3;justify-self:end;font-size:12.5px;font-weight:700;background:var(--surface-2);border-radius:999px;padding:3px 10px;}
+  .panel.cards-mobile table.subj-table td.s-sem::before{content:"Sem ";font-weight:500;color:var(--text-dim);}
+  .panel.cards-mobile table.subj-table td.s-act{grid-column:1 / -1;grid-row:4;margin-top:4px;padding-top:12px;border-top:1px dashed var(--border);}
+  .panel.cards-mobile table.subj-table .status-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .panel.cards-mobile table.subj-table .status-btns .btn{height:40px;justify-content:center;font-size:13px;}
+}
