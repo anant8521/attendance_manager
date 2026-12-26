@@ -15,7 +15,17 @@ const TT_SEM6 = {
   5:[[1,"T2420602"],[2,"P2420605",2],[4,"T2420601"],[5,"P2400604G",2]],
   6:[[1,"T2400604G"],[2,"P2420605",2],[4,"T2400408"],[5,"P2420602",2]]
 };
-function ttSlots(sem){ return (DB.timetable||[]).filter(s=>!s.deleted && Number(s.semester)===sem); }
+function ttSlotsAll(sem){ return (DB.timetable||[]).filter(s=>!s.deleted && Number(s.semester)===sem); }
+// A class is "mine" when my name is in its teacher text, or it is taken by all faculties (e.g. Major Project).
+function ttNameMatches(s){
+  const me = String((typeof currentUser !== "undefined" && currentUser && currentUser.fullName) || "").toLowerCase().trim(), f = String(s.faculty||"").toLowerCase();
+  return (!!me && f.includes(me)) || /\ball (ee )?facult/.test(f);
+}
+// Lecturers, Lab Assistants and Lab Instructors only ever see their own classes; Admin and students see the whole timetable.
+function ttSlots(sem){
+  const all = ttSlotsAll(sem);
+  return (typeof currentUser !== "undefined" && currentUser && isFaculty()) ? all.filter(ttNameMatches) : all;
+}
 function ttSlot(sem, day, period){ return ttSlots(sem).find(s=>s.day===day && s.period===period); }
 function ttColor(key){ let h = 0; for(const c of String(key)) h = (h*31 + c.charCodeAt(0)) >>> 0; return TT_COLORS[h % TT_COLORS.length]; }
 function ttPut(sem, day, period, data){
@@ -53,7 +63,12 @@ const TT_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","
 function ttDateLabel(d){ return `${TT_DAYS[ttDow(d)-1] ? TT_DAYS[ttDow(d)-1][1] : "Sunday"}, ${d.getDate()} ${TT_MONTHS[d.getMonth()]}`; }
 function ttIso(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
 function ttDow(d){ return (d.getDay() + 6) % 7 + 1; }                  // Mon=1 … Sun=7
-function ttHoliday(d){ return (DB.holidays||[]).find(h=>!h.deleted && h.date === ttIso(d)); }
+function ttHoliday(d){
+  const iso = ttIso(d), h = (DB.holidays||[]).find(x=>!x.deleted && x.date === iso);
+  if(h) return h;
+  const c = (typeof calHoliday === "function") ? calHoliday(iso) : null;
+  return c ? { name:c.title, date:iso } : null;      // official calendar: holidays and vacations
+}
 // The next time this same subject is taught after the running class (skips Sundays and holidays).
 function ttNextClass(sem, slot, endMin){
   const now = new Date();
@@ -71,7 +86,7 @@ function ttNextLabel(n){
 }
 function ttMine(s){
   const me = String(currentUser.fullName||"").toLowerCase();
-  return isFaculty() && me && String(s.faculty||"").toLowerCase().includes(me);
+  return false;   // every class a faculty member sees is already theirs, so no extra badge
 }
 // One distinct colour per subject (a theory paper and its lab share one colour, as on the printed routine).
 const TT_PALETTE = ["#cfe8ff","#ffe0b3","#d6f5d6","#f5d0f0","#fff3b0","#ffd0d0","#d0f0ee","#e0d4ff","#e8e8c8","#ffd9ec","#c9f0ff","#f0dcc0"];
@@ -97,7 +112,7 @@ function ttListHtml(sem, day, edit, live){
     else rows.push(`<div class="tt-row"><div class="tt-time">${time}</div>
       <div class="tt-card" style="background:${ttColorFor(sem, bl.slot)};${now?"box-shadow:0 0 0 2px #22a05a;":""}">
         <div style="flex:1;min-width:0;">
-          <div class="tt-subj">${escapeHtml(bl.slot.subjectName)}${ttCode(bl.slot)}${now?` <span class="tt-badge">NOW</span>`:""}${ttMine(bl.slot)?` <span class="tt-badge" style="background:#6a4bd8;">YOURS</span>`:""}</div>
+          <div class="tt-subj">${escapeHtml(bl.slot.subjectName)}${ttCode(bl.slot)}${now?` <span class="tt-badge">NOW</span>`:""}</div>
           <div class="tt-meta">${bl.slot.faculty?`👨‍🏫 ${escapeHtml(bl.slot.faculty)}`:""}</div>
           ${now && bl.slot.subjectCode ? (()=>{ const n = ttNextClass(sem, bl.slot, t1); return n ? `<div class="tt-next">⏭ Next class: <b>${escapeHtml(ttNextLabel(n))}</b></div>` : ""; })() : ""}
         </div>${editBtn}</div></div>`);
@@ -133,19 +148,20 @@ function renderTimetable(){
   const hol = ttHoliday(nowD), tomHol = ttHoliday(tomD);
   const weekStart = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - (todayDow === 7 ? -1 : todayDow - 1));   // Monday of this week (next Monday on a Sunday)
   const dateOfDay = d => new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + d - 1);
-  const room = (slots.find(x=>x.room)||{}).room;
-  const empty = `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`;
+  const room = (ttSlotsAll(sem).find(x=>x.room)||{}).room;
+  const mineOnly = isFaculty();
+  const empty = mineOnly ? `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">You have no classes in this timetable.</div>` : `<div class="panel" style="padding:20px;text-align:center;color:var(--text-dim);">No timetable has been set for this semester yet.</div>`;
 
   let main;
   if(!slots.length) main = empty;
   else if(mode === "today"){
     main = todayDow === 7
       ? `<h3 style="margin:4px 0 10px;">${ttDateLabel(nowD)}</h3><div class="panel" style="padding:20px;text-align:center;">🌴 No classes on Sunday.</div>`
-      : `${hol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday: <b>${escapeHtml(hol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${ttDateLabel(nowD)}</h3><div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`;
+      : `<h3 style="margin:4px 0 10px;">${ttDateLabel(nowD)}</h3>${hol ? `<div class="panel" style="padding:20px;text-align:center;">🎉 <b>${escapeHtml(hol.name)}</b><div class="sub">No classes today.</div></div>` : `<div class="tt-list">${ttListHtml(sem, todayDow, edit, true)}</div>`}`;
   } else if(mode === "tomorrow"){
     main = tomDow === 7
       ? `<h3 style="margin:4px 0 10px;">${ttDateLabel(tomD)}</h3><div class="panel" style="padding:20px;text-align:center;">🌴 No classes on Sunday.</div>`
-      : `${tomHol ? `<div class="note-strip" style="margin-top:0;">🎉 <span>Holiday: <b>${escapeHtml(tomHol.name)}</b></span></div>` : ""}<h3 style="margin:4px 0 10px;">${ttDateLabel(tomD)}</h3><div class="tt-list">${ttListHtml(sem, tomDow, edit, false)}</div>`;
+      : `<h3 style="margin:4px 0 10px;">${ttDateLabel(tomD)}</h3>${tomHol ? `<div class="panel" style="padding:20px;text-align:center;">🎉 <b>${escapeHtml(tomHol.name)}</b><div class="sub">No classes.</div></div>` : `<div class="tt-list">${ttListHtml(sem, tomDow, edit, false)}</div>`}`;
   } else {
     main = `<div class="tt-desktop panel" style="overflow-x:auto;padding:10px;">${ttGridHtml(sem, edit)}</div>
       <div class="tt-mobile">
@@ -161,7 +177,7 @@ function renderTimetable(){
     <button type="button" class="btn ${mode==="today"?"btn-gold":""}" data-tt-mode="today">📅 Today</button>
     <button type="button" class="btn ${mode==="tomorrow"?"btn-gold":""}" data-tt-mode="tomorrow">➡️ Tomorrow</button>
     <button type="button" class="btn ${mode==="week"?"btn-gold":""}" data-tt-mode="week">🗓 Week</button>
-    ${acChip(`${ordinalSuffix(sem)} Sem`)}${room?acChip(`🏫 Room ${room}`):""}${edit && slots.length ? `<button type="button" class="btn btn-sm" id="ttRoomEdit" title="Change room">✏️ Room</button>` : ""}
+    ${mineOnly ? acChip(`👤 ${currentUser.fullName} — your timetable`, "ok") : ""}${acChip(`${ordinalSuffix(sem)} Sem`)}${room?acChip(`🏫 Room ${room}`):""}${edit && slots.length ? `<button type="button" class="btn btn-sm" id="ttRoomEdit" title="Change room">✏️ Room</button>` : ""}
     <span style="flex:1"></span>
     ${edit && !slots.length && ACTIVE_BATCH==="main" && sem===6 ? `<button type="button" class="btn btn-sm btn-primary" id="ttLoad6">📋 Load 6th Sem timetable</button>` : ""}
   </div>

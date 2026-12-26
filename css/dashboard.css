@@ -730,18 +730,22 @@ table.register-table thead th{position:sticky;top:0;background:var(--surface-2);
   }
   .panel.cards-mobile table.roster td{padding:0;}
 
-  /* ----- students ----- */
-  .panel.cards-mobile table.stu-table tr{grid-template-columns:minmax(0,1fr) auto;align-items:center;}
-  .panel.cards-mobile table.stu-table td.td-name{grid-column:1;display:flex;align-items:center;gap:12px;min-width:0;}
-  .panel.cards-mobile table.stu-table .stu-avatar{display:inline-flex;flex:0 0 46px;width:46px;height:46px;border-radius:50%;align-items:center;justify-content:center;font-weight:700;font-size:18px;}
-  .panel.cards-mobile table.stu-table .stu-main{display:block;min-width:0;}
-  .panel.cards-mobile table.stu-table .stu-main .link-btn{font-size:15.5px;font-weight:700;text-align:left;line-height:1.25;word-break:break-word;}
-  .panel.cards-mobile table.stu-table .stu-meta{display:block;font-size:12px;color:var(--text-dim);margin-top:3px;}
-  .panel.cards-mobile table.stu-table td.td-roll,table.stu-table td.td-reg{display:none;}
-  .panel.cards-mobile table.stu-table td.td-actions{grid-column:2;grid-row:1;width:auto;}
-  .panel.cards-mobile table.stu-table .status-btns{gap:8px;}
-  .panel.cards-mobile table.stu-table .status-btns .btn{width:42px;height:42px;padding:0;justify-content:center;border-radius:12px;font-size:16px;}
-  .panel.cards-mobile table.stu-table .btn-label{display:none;}
+  /* ----- students: details on top, all buttons underneath ----- */
+  .panel.cards-mobile table.stu-table tr{grid-template-columns:minmax(0,1fr);border-left:5px solid var(--card-c,#3b6ee8);}
+  .panel.cards-mobile table.stu-table td.td-name{grid-column:1;grid-row:1;display:flex;align-items:center;gap:12px;min-width:0;}
+  .stu-avatar{display:none;}
+  .panel.cards-mobile table.stu-table .stu-avatar{display:inline-flex;flex:0 0 52px;width:52px;height:52px;border-radius:16px;align-items:center;justify-content:center;font-weight:800;font-size:21px;}
+  .panel.cards-mobile table.stu-table .stu-main{display:block;min-width:0;flex:1;}
+  .panel.cards-mobile table.stu-table .stu-main .link-btn{font-size:16.5px;font-weight:700;text-align:left;line-height:1.25;word-break:break-word;}
+  .panel.cards-mobile table.stu-table .stu-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;}
+  .panel.cards-mobile table.stu-table .stu-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--text-dim);background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:3px 10px;}
+  .panel.cards-mobile table.stu-table .stu-chip-warn{background:rgba(244,168,37,.16);border-color:rgba(244,168,37,.4);color:#a8680a;}
+  .panel.cards-mobile table.stu-table td.td-roll,.panel.cards-mobile table.stu-table td.td-reg{display:none;}
+  .panel.cards-mobile table.stu-table td.td-actions{grid-column:1;grid-row:2;width:100%;margin-top:2px;padding-top:12px;border-top:1px dashed var(--border);}
+  .panel.cards-mobile table.stu-table .status-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .panel.cards-mobile table.stu-table .status-btns .btn{width:100%;height:42px;padding:0 10px;justify-content:center;border-radius:12px;font-size:14px;font-weight:600;}
+  .panel.cards-mobile table.stu-table .btn-label{display:inline;}
+  .panel.cards-mobile table.stu-table .status-btns .btn:only-child{grid-column:1 / -1;}
 
   /* ----- subjects ----- */
   .panel.cards-mobile table.subj-table tr{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;}
@@ -756,4 +760,43 @@ table.register-table thead th{position:sticky;top:0;background:var(--surface-2);
   .panel.cards-mobile table.subj-table td.s-act{grid-column:1 / -1;grid-row:4;margin-top:4px;padding-top:12px;border-top:1px dashed var(--border);}
   .panel.cards-mobile table.subj-table .status-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
   .panel.cards-mobile table.subj-table .status-btns .btn{height:40px;justify-content:center;font-size:13px;}
+
+  /* ----- both lists: colour accents and soft tinted buttons ----- */
+  .panel.cards-mobile table.subj-table tr{border-left:5px solid #3b6ee8;}
+  .panel.cards-mobile table.subj-table tr.subj-lab{border-left-color:#c93fa6;}
+  .panel.cards-mobile table.subj-table tr.subj-off{border-left-color:#9aa6c2;opacity:.8;}
+  .panel.cards-mobile .status-btns .btn{border-width:1px;font-weight:600;}
+  .panel.cards-mobile [data-edit],.panel.cards-mobile [data-edit-subject]{background:rgba(59,110,232,.12);border-color:rgba(59,110,232,.35);color:var(--text);}
+  .panel.cards-mobile [data-change-faculty]{background:rgba(124,77,255,.12);border-color:rgba(124,77,255,.35);color:var(--text);}
+  .panel.cards-mobile [data-toggle-subject-status].btn-outline-danger{background:rgba(244,168,37,.16);border-color:rgba(244,168,37,.5);color:#a8680a;}
+  .panel.cards-mobile [data-toggle-subject-status].btn-outline-success{background:rgba(34,160,90,.14);border-color:rgba(34,160,90,.4);color:#168a4a;}
+  .panel.cards-mobile [data-del],.panel.cards-mobile [data-del-subject]{background:rgba(225,70,70,.12);border-color:rgba(225,70,70,.4);color:#c23030;}
+  .panel.cards-mobile .status-btns .btn:active{transform:scale(.97);}
 }
+
+/* Academic Calendar */
+.cal-next{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;}
+.cal-next-card{background:var(--surface);border:2px solid #8e6bd8;border-radius:14px;padding:12px 14px;font-size:13.5px;line-height:1.45;}
+.cal-next-k{font-size:11.5px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.04em;}
+.cal-month{margin:16px 0 8px;font-size:15px;color:var(--text-dim);}
+.cal-row{display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-left:5px solid #999;border-radius:14px;padding:10px 12px;margin-bottom:8px;}
+.cal-past{opacity:.55;}
+.cal-date{flex:0 0 46px;text-align:center;line-height:1.1;}
+.cal-date b{display:block;font-size:20px;}
+.cal-date span{font-size:11px;color:var(--text-dim);font-weight:600;}
+.cal-body{flex:1;min-width:0;}
+.cal-title{font-weight:700;font-size:14.5px;line-height:1.3;}
+.cal-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--text-dim);margin-top:4px;}
+.cal-note{font-size:12px;color:var(--text-dim);margin-top:3px;}
+.cal-when{color:#168a4a;}
+.cal-tag{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:600;color:var(--text);}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;}
+.cal-wd{text-align:center;font-size:11px;font-weight:700;color:var(--text-dim);padding:4px 0;}
+.cal-cell{position:relative;aspect-ratio:1;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;padding:0;display:flex;align-items:center;justify-content:center;}
+.cal-cell i{position:absolute;right:4px;bottom:2px;font-style:normal;font-size:9.5px;opacity:.7;}
+.cal-blank{border:none;background:transparent;cursor:default;}
+.cal-sun{color:#c23030;}
+.cal-today{outline:2px solid #3b6ee8;}
+.cal-sel{box-shadow:0 0 0 3px rgba(59,110,232,.35);}
+.cal-legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;font-size:12px;color:var(--text-dim);}
+.cal-legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px;}

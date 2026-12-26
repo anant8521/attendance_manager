@@ -143,7 +143,7 @@ function switchBatch(id){
    STORAGE
 --------------------------------------------------------- */
 function migrateDB(db){
-  ["results","internalMarks","timetable","holidays"].forEach(k=>{ if(!db[k]) db[k] = []; });   // results, marks, timetable modules
+  ["results","internalMarks","timetable","holidays","calendar"].forEach(k=>{ if(!db[k]) db[k] = []; });   // results, marks, timetable modules
   if(!db.enrollments) db.enrollments = [];   // academic module: enrollment rounds
   if(!db.carryPapers) db.carryPapers = [];   // academic module: carry papers
   // Bring older locally-saved databases (pre subject-code / soft-delete history) up to date.
@@ -379,6 +379,8 @@ function mergeCloudDB(localDB, remoteDB){
     internalMarks: mergeById(localDB.internalMarks||[], remoteDB.internalMarks||[], []),
     timetable: mergeById(localDB.timetable||[], remoteDB.timetable||[], []),
     holidays: mergeById(localDB.holidays||[], remoteDB.holidays||[], []),
+    calendar: mergeById(localDB.calendar||[], remoteDB.calendar||[], []),
+    calendarSeed: localDB.calendarSeed || remoteDB.calendarSeed,
     logs: mergeLogs(localDB.logs, remoteDB.logs),
     pendingCredentialReveal: (localDB.pendingCredentialReveal||[]).length
       ? localDB.pendingCredentialReveal
@@ -889,6 +891,13 @@ function setSubject(code){
 // Each semester has its own roster: fromSem = first semester the student is
 // in, removedSems = semesters they were removed from.
 function inSemRoster(s, sem){ return !s.deleted && sem >= (s.fromSem||firstSem()) && !(s.removedSems||[]).includes(sem); }
+// Serial numbers are worked out from the current roster every time, so they stay 1, 2, 3 … with no gaps
+// after a student is deleted or restored. (The stored sNo is only used to keep the order.)
+function serialMap(){
+  const map = {}; activeStudents().slice().sort((a,b)=>(a.sNo||0)-(b.sNo||0)).forEach((s,i)=>{ map[s.id] = i + 1; });
+  return map;
+}
+function serialOf(s, map){ const m = map || serialMap(); return m[s.id] || s.sNo || "—"; }
 function activeStudents(){ return DB.students.filter(s => inSemRoster(s, viewSem())); }
 function removedStudents(){
   return DB.students.filter(s => s.deleted || (s.removedSems||[]).includes(viewSem()));
@@ -1768,6 +1777,7 @@ const NAV = [
   { id:"academic", ic:"🎓", label:"Enrollment & Status", roles:["admin"], hodOnly:true },
   { id:"results", ic:"📝", label:"Results & Marks", roles:["admin"] },
   { id:"timetable", ic:"🗓️", label:"Timetable", roles:["admin","student"] },
+  { id:"calendar", ic:"📆", label:"Academic Calendar", roles:["admin","student"] },
   { id:"registers", ic:"📗", label:"Attendance Registers", roles:["admin"] },
   { id:"history", ic:"🕘", label:"Attendance History", roles:["admin"] },
   { id:"reports", ic:"📊", label:"Reports", roles:["admin"] },
@@ -1877,7 +1887,7 @@ function headerTitle(){
   const map = {
     attendance:"📋 Mark Attendance", students:"👥 Students List", registers:"📗 Attendance Registers", history:"🕘 Attendance History",
     reports:"📊 Attendance Reports", "my-attendance":"📗 My Attendance", settings:"⚙️ Settings", profile:"🔐 Profile & Security", users:"🔑 User Management",
-    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status", results:"📝 Results & Marks", timetable:"🗓️ Timetable", semfolders:"🗂️ Semester Folders"
+    logs:"📝 Activity Log", backup:"💾 Backup & Restore", about:"ℹ️ About", academic:"🎓 Enrollment & Status", results:"📝 Results & Marks", timetable:"🗓️ Timetable", semfolders:"🗂️ Semester Folders", calendar:"📆 Academic Calendar"
   };
   return map[state.view] || "📚 Subject List";
 }
@@ -1892,7 +1902,8 @@ function headerSub(){
     academic:"Enrollment rounds, academic status, carry papers and 75% attendance check",
     results:"Internal marks, board results, verification and import",
     timetable:"Weekly class timetable, rooms and holidays",
-    semfolders:"Freeze finished semesters and open the next one"
+    semfolders:"Freeze finished semesters and open the next one",
+    calendar:"SBTE academic calendar 2026-27 and holidays"
   };
   return map[state.view] || "";
 }
@@ -1988,6 +1999,7 @@ function renderView(){
         el.innerHTML = renderAcademic(); bindAcademicEvents(); break;
       case "results": el.innerHTML = renderResults(); bindResultsEvents(); break;
       case "timetable": el.innerHTML = renderTimetable(); bindTimetableEvents(); break;
+      case "calendar": el.innerHTML = renderCalendar(); bindCalendarEvents(); break;
       case "registers": el.innerHTML = renderRegisters(); bindRegistersEvents(); break;
       case "history": el.innerHTML = renderHistory(); bindHistoryEvents(); break;
       case "reports": el.innerHTML = renderReportsPage(); bindReportsPageEvents(); break;
@@ -1999,6 +2011,10 @@ function renderView(){
       case "backup": el.innerHTML = renderBackup(); bindBackupEvents(); break;
       case "about": el.innerHTML = renderAbout(); break;
       default: el.innerHTML = "";
+    }
+    if(state.view === "attendance"){
+      const hol = calHoliday(state.today.date);
+      if(hol) el.insertAdjacentHTML("afterbegin", `<div class="note-strip">🎉 <span><b>${escapeHtml(hol.title)}</b> — ${escapeHtml(calRange(hol))}. No classes are scheduled on this date.</span></div>`);
     }
     if(isArchivedBatch() && ["attendance","students","subjects","academic","results","timetable","registers","history","reports","my-attendance"].includes(state.view)){
       el.insertAdjacentHTML("afterbegin", `<div class="note-strip">📁 <span><b>Archived session ${escapeHtml(activeBatchInfo().name)}</b> — kept separate from your current sessions.</span></div>`);
@@ -2019,6 +2035,7 @@ function accessDenied(){
    ATTENDANCE VIEW
 --------------------------------------------------------- */
 function renderAttendance(){
+  const serials = serialMap();
   const stats = computeStats();
   const list = filteredRoster();
   const start = (state.page-1)*state.pageSize;
@@ -2086,7 +2103,7 @@ function renderAttendance(){
               const present = state.today.marks[s.id] !== "absent";
               return `
               <tr class="${present?'':'row-absent'}">
-                <td class="td-sno">${s.sNo}</td>
+                <td class="td-sno">${serials[s.id] || s.sNo}</td>
                 <td class="td-name">${escapeHtml(s.name)}</td>
                 <td class="td-roll roll-mono">${escapeHtml(s.rollNo)}</td>
                 <td class="td-status">
@@ -3020,6 +3037,7 @@ async function permanentlyDeleteSessionRecord(id){
    STUDENTS VIEW
 --------------------------------------------------------- */
 // A soft colour per name for the round initial on student cards.
+function avatarHue(name){ let h = 0; for(const c of String(name)) h = (h*31 + c.charCodeAt(0)) >>> 0; return `hsl(${h % 360},65%,55%)`; }
 function avatarStyle(name){
   let h = 0; for(const c of String(name)) h = (h*31 + c.charCodeAt(0)) >>> 0; h = h % 360;
   return `background:hsl(${h},70%,90%);color:hsl(${h},55%,32%);`;
@@ -3030,8 +3048,9 @@ function renderStudents(){
   if(q) list = list.filter(s=>s.name.toLowerCase().includes(q)||s.rollNo.toLowerCase().includes(q));
   list = [...list].sort((a,b)=> state.studentsSort==="name" ? a.name.localeCompare(b.name) : a.sNo-b.sNo);
   const deletedCount = removedStudents().length;
+  const serials = serialMap();
 
-  return `<div class="sem-layout">${renderSemSide()}<div class="sem-main">${semViewStripHtml()}
+  return `${semViewStripHtml()}
   <div class="section-title">
     <h2>👥 Students List <span style="font-weight:400;color:var(--text-dim);font-size:14px;">(${list.length})</span></h2>
     <div class="stu-actions">
@@ -3050,9 +3069,9 @@ function renderStudents(){
       <thead><tr><th class="td-sno">S.No.</th><th>Name</th><th>Roll No.</th><th>Registration No.</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(s=>`
-          <tr>
-            <td class="td-sno">${s.sNo}</td>
-            <td class="td-name"><span class="stu-avatar" style="${avatarStyle(s.name)}">${escapeHtml((s.name.trim()[0]||"?").toUpperCase())}</span><div class="stu-main"><button class="link-btn" data-profile="${s.id}">${escapeHtml(s.name)}</button><div class="stu-meta">Roll ${escapeHtml(s.rollNo)}${s.regNo?` · Reg ${escapeHtml(s.regNo)}`:""}</div></div></td>
+          <tr style="--card-c:${avatarHue(s.name)};">
+            <td class="td-sno">${serials[s.id] || s.sNo}</td>
+            <td class="td-name"><span class="stu-avatar" style="${avatarStyle(s.name)}">${escapeHtml((s.name.trim()[0]||"?").toUpperCase())}</span><div class="stu-main"><button class="link-btn" data-profile="${s.id}">${escapeHtml(s.name)}</button><div class="stu-meta"><span class="stu-chip">🆔 Roll ${escapeHtml(s.rollNo)}</span>${s.regNo?`<span class="stu-chip">📄 Reg ${escapeHtml(s.regNo)}</span>`:""}${s.mobile?`<span class="stu-chip">📱 ${escapeHtml(s.mobile)}</span>`:""}${s.academicStatus && s.academicStatus!=="Regular"?`<span class="stu-chip stu-chip-warn">${escapeHtml(s.academicStatus)}</span>`:""}</div></div></td>
             <td class="td-roll roll-mono">${escapeHtml(s.rollNo)}</td>
             <td class="td-reg td-status roll-mono" style="font-size:12.5px;color:var(--text-dim);">${escapeHtml(s.regNo||"—")}</td>
             <td class="td-status td-actions">
@@ -3064,21 +3083,9 @@ function renderStudents(){
           </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state"><div class="emoji">🔎</div>No students found.</div></td></tr>`}
       </tbody>
     </table>
-  </div>
-  </div></div>`;
+  </div>`;
 }
 
-// Left side panel of the Students List: every previous semester, with its
-// own roster. The current semester stays on the right.
-function renderSemSide(){
-  const cur = currentSemester();
-  const prev = visibleSems().filter(n => n < cur).reverse();      // frozen semesters never appear here
-  return `<aside class="sem-side" aria-label="Previous semesters">
-    <div class="sem-side-title">📁 Previous Semesters</div>
-    ${prev.map(n=>`<button type="button" class="sem-side-btn ${n===viewSem()?'active':''}" data-sem="${n}" aria-pressed="${n===viewSem()}">${ordinalSuffix(n)} Sem<small>${DB.students.filter(x=>inSemRoster(x,n)).length} students</small></button>`).join("")
-      || `<div class="sem-side-empty">None yet</div>`}
-  </aside>`;
-}
 function semViewStripHtml(){
   const cur = currentSemester();
   if(viewSem() === cur) return `<div class="sem-current-chip">🟢 Current semester: <b>${ordinalSuffix(cur)} Sem</b></div>`;
@@ -3406,6 +3413,7 @@ function bindRegistersEvents(){
 }
 
 function renderRegisterDetail(code){
+  const serials = serialMap();
   const subj = findSubject(code);
   const st = subjectStats(code);
   let sessions = subjectSessions(code);
@@ -3505,7 +3513,7 @@ function renderRegisterDetail(code){
       <tbody>
         ${rows.map(({s,p})=>`
           <tr class="${p.pct!=="—" && parseFloat(p.pct)<75 ? 'row-absent':''}">
-            <td>${s.sNo||"—"}</td>
+            <td>${serialOf(s, serials)}</td>
             <td><button class="link-btn" data-profile="${s.id}">${escapeHtml(s.name)}${s.deleted?' <span class="pill unmarked" style="padding:2px 8px;">inactive</span>':''}</button></td>
             <td class="roll-mono">${escapeHtml(s.rollNo)}</td>
             ${dates.map(d=>{
@@ -3562,6 +3570,7 @@ const MONTH_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct"
 // interactive markup (link buttons, filters, etc.) with zero risk of
 // accidentally changing what's shown on screen.
 function renderRegisterPrintBlock(subj, rows, dates, sessions, st){
+  const serials = serialMap();
   const anyRegNo = rows.some(({s}) => s.regNo);
   const periodLabel = state.registerMonth === "all" ? "All Recorded Sessions" : state.registerMonth;
   const printedOn = new Date().toLocaleDateString([], {day:"2-digit", month:"short", year:"numeric"});
@@ -3584,7 +3593,7 @@ function renderRegisterPrintBlock(subj, rows, dates, sessions, st){
       <tbody>
         ${rows.map(({s,p})=>`
           <tr>
-            <td>${s.sNo||"—"}</td>
+            <td>${serialOf(s, serials)}</td>
             <td class="pt-left">${escapeHtml(s.name)}</td>
             <td>${escapeHtml(s.rollNo)}</td>
             ${anyRegNo?`<td>${escapeHtml(s.regNo||"—")}</td>`:""}
@@ -3642,6 +3651,7 @@ function bindRegisterDetailEvents(){
   });
 }
 function exportRegisterXlsxHandler(code){
+  const serials = serialMap();
   const subj = findSubject(code);
   let sessions = subjectSessions(code);
   if(state.registerMonth !== "all") sessions = sessions.filter(s => s.date.startsWith(state.registerMonth));
@@ -3650,7 +3660,7 @@ function exportRegisterXlsxHandler(code){
   const rows = ids.map(id=>studentById(id)).filter(Boolean).sort((a,b)=>(a.sNo||9999)-(b.sNo||9999)).map(s=>{
     const p = studentPctInSessions(s.id, sessions);
     const cells = sessions.map(sess => sess.marks?.[s.id] || null);
-    return { sNo:s.sNo||"", name:s.name, rollNo:s.rollNo, cells, present:p.present, absent:p.considered, pctNum: p.pct==="—"?0:parseFloat(p.pct) };
+    return { sNo:serialOf(s, serials) || "", name:s.name, rollNo:s.rollNo, cells, present:p.present, absent:p.considered, pctNum: p.pct==="—"?0:parseFloat(p.pct) };
   });
   const ok = exportRegisterXlsx({ subject: subj, dateLabels, rows });
   if(ok) toast("Register Excel exported","success");
@@ -4654,7 +4664,7 @@ function renderSubjects(){
       <thead><tr><th>Code</th><th>Subject</th><th>Faculty</th><th>Sem</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
         ${list.map(s=>`
-          <tr>
+          <tr class="${s.type==='Lab'?'subj-lab':'subj-theory'} ${s.status==='Active'?'':'subj-off'}">
             <td class="s-code roll-mono">${escapeHtml(s.code)}</td>
             <td class="td-name s-name">${escapeHtml(s.name)}</td>
             <td class="s-fac" style="font-size:13px;">${escapeHtml(s.faculty || "Not Assigned")}</td>
@@ -5489,7 +5499,7 @@ function mergeBackup(file){
   (file.users||[]).forEach(f=>{
     if(!goneUsr.has(f.id) && !DB.users.some(x=>x.id===f.id || same(x.username,f.username))) DB.users.push(f);
   });
-  ["enrollments","carryPapers","results","internalMarks","timetable","holidays"].forEach(k=>{
+  ["enrollments","carryPapers","results","internalMarks","timetable","holidays","calendar"].forEach(k=>{
     DB[k] = DB[k] || [];
     (file[k]||[]).forEach(f=>{ if(!DB[k].some(x=>x.id===f.id)) DB[k].push({ ...f, updatedAt:now }); });
   });
@@ -5591,6 +5601,7 @@ function downloadFile(filename, content){
    BOOT
 --------------------------------------------------------- */
 async function boot(){
+  seedAcademicCalendar();                    // official 2026-27 calendar + holidays (added once, never duplicated)
   if(syncStaffDirectory("load").dbChanged) localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));   // faculty accounts from other sessions
   await initializeDefaultPasswords();
   await autoProvisionStudentAccounts();

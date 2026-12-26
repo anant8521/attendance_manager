@@ -309,8 +309,9 @@ function exportReportXlsx({ subject, date, time, faculty, total, present, absent
 function exportStudentListXlsx(students){
   if(!xlsxReady()){ notifyNoXlsx(); return false; }
   const headers = ["S.No","Student Name","Roll No","Registration No"];
+  const serials = (typeof serialMap === "function") ? serialMap() : {};   // always 1, 2, 3 … with no gaps
   const dataRows = students.map(s=>[
-    cell(s.sNo, bodyStyle()), cell(s.name, nameStyle()), cell(s.rollNo, bodyStyle()), cell(s.regNo||"—", bodyStyle())
+    cell(serials[s.id] || s.sNo, bodyStyle()), cell(s.name, nameStyle()), cell(s.rollNo, bodyStyle()), cell(s.regNo||"—", bodyStyle())
   ]);
   const ws = buildRegisterSheet({
     subjectLine: "Student List",

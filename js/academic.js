@@ -95,7 +95,7 @@ function acEnrollHtml(){
   const r1 = list.filter(s=>enrollmentOf(s.id,sem,1)).length, r2 = list.filter(s=>enrollmentOf(s.id,sem,2)).length;
   const eligible = list.filter(s=>!enrolledAny(s.id,sem) && !enrollmentBlockers(s,sem).length);
   const waiting = list.filter(s=>!enrolledAny(s.id,sem)).length;
-  return `
+  return `${typeof calEnrolmentNote === "function" ? calEnrolmentNote() : ""}
   <div class="note-strip" style="margin-top:0;">ℹ️ <span>Add carry papers or import and verify results first. Only <b>eligible</b> students can be approved. Attendance is never affected by enrollment.</span></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center;">
     <span style="font-size:13px;font-weight:600;">Approving for:</span>
